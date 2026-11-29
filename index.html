@@ -1,0 +1,1627 @@
+<!doctype html>
+<!-- PROTOTYPE - NOT FOR PRODUCTION -->
+<!-- Question: does Tac-Tik played online feel right and fun, like at the table? -->
+<!-- Date: 2026-11-29 -->
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Tac-Tik Online</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;500;600;700;800;900&display=swap">
+<style>
+  html, body { margin: 0; height: 100%; background: #ecd9c6; overflow: hidden; touch-action: none; }
+  body { font-variant-numeric: tabular-nums; -webkit-user-select: none; user-select: none; }
+  canvas { display: block; margin: 0 auto; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script src="config.js"></script>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script><!-- online + voice outside Claude; missing offline, and the game still runs -->
+<script>
+'use strict';
+// ---- Built to be checked ----------------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const tune = new Proxy({}, { get: (_, k) => CONFIG[k].value });
+const STEP = 1 / 60;
+let W = 1280, H = 720, PORTRAIT = false;
+const PIXEL = false;
+const FONT = '"Nunito", "Quicksand", system-ui, "Segoe UI", Roboto, sans-serif';
+const TITLE = 'Tac-Tik Online';
+const CONTROLS = ['Space', 'M']; // shown translated on the title screen (k1-k3)
+const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 };
+const CHEAP = params.get('render') === 'cheap';
+let seed;
+function rng() {
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const events = [];
+
+// ---- Screen ---------------------------------------------------------------------------
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+function fit() {
+  PORTRAIT = innerHeight > innerWidth * 1.05;
+  W = PORTRAIT ? 720 : 1280; H = PORTRAIT ? Math.max(1280, Math.min(1700, Math.round(720 * innerHeight / innerWidth))) : 720; // a phone fills its whole screen
+  const k = Math.min(innerWidth / W, innerHeight / H);
+  const r = k * (devicePixelRatio || 1);
+  canvas.width = Math.round(W * r); canvas.height = Math.round(H * r);
+  canvas.style.width = Math.round(W * k) + 'px'; canvas.style.height = Math.round(H * k) + 'px';
+  canvas.style.marginTop = Math.max(0, Math.floor((innerHeight - H * k) / 2)) + 'px';
+  ctx.setTransform(r, 0, 0, r, 0, 0);
+  layout();
+}
+function clear(c) { ctx.fillStyle = c; ctx.fillRect(0, 0, W, H); }
+function text(s, x, y, size, c, align = 'center', weight = '') {
+  ctx.fillStyle = c; ctx.font = `${weight} ${size}px ${FONT}`; ctx.textAlign = align;
+  ctx.textBaseline = 'middle'; ctx.fillText(s, x, y);
+}
+function rrect(x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+
+// ---- Input ------------------------------------------------------------------------------
+const down = new Set(), hit = new Set();
+const pressed = code => hit.has(code);
+addEventListener('keydown', e => {
+  startAudio();
+  if (!e.repeat) { down.add(e.code); hit.add(e.code); }
+  if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+});
+addEventListener('keyup', e => down.delete(e.code));
+addEventListener('blur', () => down.clear());
+let taps = [];
+canvas.addEventListener('pointerdown', e => {
+  startAudio();
+  const r = canvas.getBoundingClientRect();
+  taps.push({ x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H });
+  e.preventDefault();
+});
+
+// ---- Audio ------------------------------------------------------------------------------
+let audio = null, muted = false;
+function startAudio() {
+  if (!audio) {
+    try {
+      const ac = window.GAME_AUDIO || new (window.AudioContext || window.webkitAudioContext)();
+      const out = ac.createGain(); out.gain.value = muted ? 0 : tune.volume;
+      out.connect(ac.destination); audio = { ac, out };
+    } catch (e) { return; }
+  }
+  if (audio.ac.state === 'suspended') audio.ac.resume();
+}
+function setMuted(m) { muted = m; if (audio) audio.out.gain.value = m ? 0 : tune.volume; }
+addEventListener('tune', () => setMuted(muted));
+function tone(freq, dur, type = 'square', vol = 0.3, delay = 0) {
+  if (!audio || muted) return;
+  const t = audio.ac.currentTime + delay, o = audio.ac.createOscillator(), g = audio.ac.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.008);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g).connect(audio.out); o.start(t); o.stop(t + dur + 0.02);
+}
+const sfx = {
+  card() { tone(900, 0.05, 'triangle', 0.18); tone(500, 0.06, 'triangle', 0.12, 0.03); },
+  peg() { tone(330 + rng() * 40, 0.06, 'sine', 0.22); tone(180, 0.05, 'triangle', 0.15); },
+  eat() { tone(160, 0.25, 'sawtooth', 0.22); tone(90, 0.3, 'square', 0.12, 0.05); },
+  home() { [523, 659, 784].forEach((f, i) => tone(f, 0.18, 'triangle', 0.2, i * 0.08)); },
+  bad() { tone(140, 0.12, 'square', 0.12); },
+  win() { [523, 659, 784, 1046, 784, 1046].forEach((f, i) => tone(f, 0.25, 'triangle', 0.22, i * 0.13)); },
+  turn() { tone(740, 0.08, 'sine', 0.15); tone(988, 0.1, 'sine', 0.15, 0.08); },
+};
+
+// =====================================================================================
+// RULES ENGINE (pure: works on a board B = {nc, P, pieu} and the game state G)
+// A board has 4 colours (2 or 4 players) or 6 colours (6 players); partners sit opposite.
+// =====================================================================================
+const HOME = 100;
+const segOf = nc => nc === 6 ? tune.holesPerSeat6 : tune.holesPerSeat;
+const nhOf = nc => segOf(nc) * nc;
+const startOf = (c, nc) => c * segOf(nc) + tune.startOffset;
+const VALUES = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '12', 'P'];
+const PAL = { 4: ['y', 'g', 'r', 'b'], 6: ['y', 'g', 'k', 'r', 'b', 'w'] };
+const HEX = { y: '#f0b03a', g: '#6aa877', r: '#e2665b', b: '#5c8fd6', k: '#4b4650', w: '#f3ece2' };
+const HEXD = { y: '#b97f16', g: '#3f7a4d', r: '#ad3f36', b: '#3a64a8', k: '#25222a', w: '#b5a593' };
+let menuNC = 4; // the board shown before a game exists
+let menuPlayers = [2, 4, 6].includes(+params.get('players')) ? +params.get('players') : 4;
+if (menuPlayers === 6) menuNC = 6;
+function setPlayers(n) { menuPlayers = n; menuNC = n === 6 ? 6 : 4; sfx.card(); }
+const curNC = () => (G && G.B ? G.B.nc : menuNC);
+const keyOf = c => PAL[curNC()][c];
+const COLORS = new Proxy([], { get: (_, i) => HEX[keyOf(+i)] });
+const COLDARK = new Proxy([], { get: (_, i) => HEXD[keyOf(+i)] });
+const CNAME = new Proxy([], { get: (_, i) => T('c_' + keyOf(+i)) }); // colour names in the viewer's language
+const partnerC = (c, nc) => (c + nc / 2) % nc;
+const teamOf = (c, nc) => c % (nc / 2);
+const nTeams = nc => nc / 2;
+
+function newBoard(nc) { const a = []; for (let c = 0; c < nc; c++) a.push(c); return { nc, P: a.map(() => [-1, -1, -1, -1]), pieu: a.map(() => [false, false, false, false]) }; }
+function cloneB(B) { return { nc: B.nc, P: B.P.map(a => a.slice()), pieu: B.pieu.map(a => a.slice()) }; }
+function occAt(B, pos, color) { // who sits at pos (home positions belong to one colour)
+  for (let s = 0; s < B.nc; s++) {
+    if (pos >= HOME && s !== color) continue;
+    for (let k = 0; k < 4; k++) if (B.P[s][k] === pos) return [s, k];
+  }
+  return null;
+}
+// forward n holes; returns [{to, path, passed}] (several when the pawn may turn into its home)
+function fwd(B, o, k, n) {
+  const res = [], S = startOf(o, B.nc), NH = nhOf(B.nc), p0 = B.P[o][k], wasPieu = B.pieu[o][k];
+  if (p0 < 0) return res;
+  const path = [], passed = [];
+  (function rec(pos, left) {
+    if (left === 0) { res.push({ to: pos, path: path.slice(), passed: passed.slice() }); return; }
+    const nexts = [];
+    if (pos >= HOME) { if (pos - HOME < 3) nexts.push(pos + 1); }
+    else {
+      nexts.push((pos + 1) % NH);
+      if (pos === S && !(path.length === 0 && wasPieu)) nexts.push(HOME);
+    }
+    for (const nx of nexts) {
+      const oc = occAt(B, nx, o);
+      if (nx >= HOME) { if (oc) continue; }
+      else if (oc && B.pieu[oc[0]][oc[1]]) continue; // a pieu blocks everyone
+      path.push(nx); if (oc) passed.push(oc);
+      rec(nx, left - 1);
+      path.pop(); if (oc) passed.pop();
+    }
+  })(p0, n);
+  return res;
+}
+function back4(B, o, k) {
+  let pos = B.P[o][k]; if (pos < 0 || pos >= HOME) return null;
+  const NH = nhOf(B.nc), path = [];
+  for (let i = 0; i < 4; i++) {
+    pos = (pos - 1 + NH) % NH;
+    const oc = occAt(B, pos, o);
+    if (oc && B.pieu[oc[0]][oc[1]]) return null;
+    path.push(pos);
+  }
+  const oc = occAt(B, pos, o);
+  return { to: pos, path, eat: oc ? [oc] : [] };
+}
+function sameP(a, b) { return a && b && a[0] === b[0] && a[1] === b[1]; }
+function onBoard(pos) { return pos >= 0 && pos < HOME; }
+
+// every legal move of value v for colour o ('7' gives one sub-move of up to rem holes)
+function movesFor(B, o, v, rem = 7) {
+  const out = [];
+  if (v === '1' || v === '10') {
+    const k = B.P[o].indexOf(-1);
+    if (k >= 0) {
+      const S = startOf(o, B.nc), oc = occAt(B, S, o);
+      if (!oc || oc[0] !== o) out.push({ t: 'start', o, k, to: S, path: [S], eat: oc ? [oc] : [] });
+    }
+  }
+  if (['1', '2', '3', '5', '6', '8', '9', '10', '12'].includes(v)) {
+    const n = +v;
+    for (let k = 0; k < 4; k++) for (const r of fwd(B, o, k, n)) {
+      const oc = r.to >= HOME ? null : occAt(B, r.to, o);
+      const eat = oc && !(oc[0] === o && oc[1] === k) ? [oc] : [];
+      out.push({ t: 'fwd', o, k, to: r.to, path: r.path, eat, steps: n });
+    }
+  }
+  if (v === '4') for (let k = 0; k < 4; k++) { const r = back4(B, o, k); if (r) out.push({ t: 'back', o, k, to: r.to, path: r.path, eat: r.eat }); }
+  if (v === 'P') {
+    for (let k = 0; k < 4; k++) {
+      if (!onBoard(B.P[o][k])) continue;
+      for (let s = 0; s < B.nc; s++) for (let j = 0; j < 4; j++) {
+        if (s === o && j === k) continue;
+        if (!onBoard(B.P[s][j])) continue;
+        if (B.pieu[s][j] && s !== o) continue; // only its owner swaps a pieu
+        if (s === o && j < k && onBoard(B.P[o][j])) continue; // same swap listed once
+        out.push({ t: 'swap', o, k, to: B.P[s][j], path: [B.P[s][j]], w: [s, j], eat: [] });
+      }
+    }
+  }
+  if (v === '7') {
+    for (let k = 0; k < 4; k++) for (let n = 1; n <= rem; n++) for (const r of fwd(B, o, k, n)) {
+      const mv = { t: 'fwd', o, k, to: r.to, path: r.path, eat: r.passed.filter(e => !(e[0] === o && e[1] === k)), steps: n, seven: true };
+      if (canFinish7(applyB(B, mv), o, rem - n)) out.push(mv);
+    }
+  }
+  return out;
+}
+function canFinish7(B, o, rem) {
+  if (rem === 0) return true;
+  for (let k = 0; k < 4; k++) for (let n = 1; n <= rem; n++) for (const r of fwd(B, o, k, n)) {
+    const mv = { t: 'fwd', o, k, to: r.to, path: r.path, eat: r.passed.filter(e => !(e[0] === o && e[1] === k)), steps: n };
+    if (canFinish7(applyB(B, mv), o, rem - n)) return true;
+  }
+  return false;
+}
+function applyB(B, mv) {
+  const N = cloneB(B);
+  for (const [s, j] of mv.eat) { N.P[s][j] = -1; N.pieu[s][j] = false; }
+  if (mv.t === 'swap') {
+    const [s, j] = mv.w; const a = N.P[mv.o][mv.k];
+    N.P[mv.o][mv.k] = N.P[s][j]; N.P[s][j] = a; N.pieu[mv.o][mv.k] = false; N.pieu[s][j] = false;
+  } else {
+    N.P[mv.o][mv.k] = mv.to; N.pieu[mv.o][mv.k] = mv.t === 'start';
+  }
+  return N;
+}
+const allHome = (B, c) => B.P[c].every(p => p >= HOME);
+// seats and colours: with 2 players each seat owns two colours (s and s + 2)
+const seatColors = (G, s) => G.ns === 2 ? [s, s + 2] : [s];
+const seatOf = (G, c) => G.ns === 2 ? c % 2 : c;
+const partnerSeat = (G, s) => (s + G.ns / 2) % G.ns;
+const teamOfSeat = (G, s) => teamOf(seatColors(G, s)[0], G.B.nc);
+function ctrlColors(G, s) {
+  if (G.ns === 2) return seatColors(G, s);
+  return G.done[s] ? [partnerC(s, G.B.nc)] : [s];
+}
+function ctrl(G, s) { return ctrlColors(G, s)[0]; }
+// every move for a seat (a 7 already begun keeps to its colour)
+function seatMoves(G, s, v, rem = 7) {
+  const cols = G.pend && v === '7' && G.pend.o != null ? [G.pend.o] : ctrlColors(G, s);
+  return cols.flatMap(o => movesFor(G.B, o, v, rem));
+}
+function cardMoves(G, s, card, rem) {
+  // a 7 already begun: only that card plays, with the holes it has left
+  if (G.pend && G.pend.seat === s) return card.id === G.pend.cid && seatMoves(G, s, '7', G.pend.rem).length > 0;
+  if (card.v === 'J') return VALUES.some(v => seatMoves(G, s, v).length > 0);
+  return seatMoves(G, s, card.v, rem).length > 0;
+}
+function playable(G, s) { return G.hands[s].filter(c => cardMoves(G, s, c)); }
+
+// ---- Game state --------------------------------------------------------------------
+function makeDeck() {
+  const d = []; let id = 1;
+  for (const v of VALUES) for (let i = 0; i < 4; i++) d.push({ id: id++, v });
+  d.push({ id: id++, v: 'J' });
+  return d;
+}
+function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+const fill = (n, v) => Array.from({ length: n }, () => (typeof v === 'function' ? v() : v));
+function newGame(seats, mode) {
+  const ns = seats.length, nc = ns === 6 ? 6 : 4;
+  return {
+    mode, ns, phase: 'lobby', seats, B: newBoard(nc), hands: fill(ns, () => []), deck: shuffle(makeDeck()), discard: [],
+    dealer: ns - 1, turn: 0, round: 0, gives: fill(ns, null), done: fill(ns, false),
+    pend: null, last: null, n: 0, winner: null, log: [], host: null, seed: Math.floor(rng() * 1e9),
+  };
+}
+function logp(G, e) { G.log.push(e); if (G.log.length > 6) G.log.shift(); } // entries are {k, ...}: each viewer reads them in their own language
+function draw1(G) {
+  if (!G.deck.length) { G.deck = shuffle(G.discard); G.discard = []; }
+  return G.deck.pop();
+}
+const handSizeOf = G => G.ns === 2 ? tune.handSize2 : tune.handSize;
+function startRound(G) {
+  G.round++; G.dealer = (G.dealer + 1) % G.ns;
+  for (let s = 0; s < G.ns; s++) G.done[s] = G.ns > 2 && allHome(G.B, s);
+  const hs = handSizeOf(G);
+  for (let i = 0; i < hs; i++) for (let s = 0; s < G.ns; s++) { const c = draw1(G); if (c) G.hands[s].push(c); }
+  G.gives = fill(G.ns, null); G.pend = null;
+  G.turn = (G.dealer + 1) % G.ns;
+  logp(G, { k: 'round', r: G.round, n: hs });
+  if (G.ns === 2) { G.phase = 'play'; return; } // no card exchange with 2 players
+  G.phase = 'exchange';
+  for (let s = 0; s < G.ns; s++) if (G.seats[s].kind === 'bot') G.gives[s] = botGive(G, s);
+}
+function giveCard(G, s, cid) {
+  if (G.phase !== 'exchange' || G.gives[s] != null) return false;
+  if (!G.hands[s].some(c => c.id === cid)) return false;
+  G.gives[s] = cid;
+  if (G.gives.every(x => x != null)) resolveGives(G);
+  return true;
+}
+function resolveGives(G) {
+  const moved = G.gives.map((cid, s) => { const i = G.hands[s].findIndex(c => c.id === cid); return G.hands[s].splice(i, 1)[0]; });
+  for (let s = 0; s < G.ns; s++) G.hands[partnerSeat(G, s)].push(moved[s]);
+  G.phase = 'play'; G.pend = null;
+  logp(G, { k: 'swapped' });
+  G.n++; G.last = { n: G.n, kind: 'exchange' };
+}
+const vLabel = v => v === 'P' ? T('swapcard') : v === 'J' ? 'Joker' : v;
+function seatName(G, s) {
+  const st = G.seats[s];
+  if (st.kind === 'bot') return 'Bot ' + CNAME[seatColors(G, s)[0]];
+  if (G.mode === 'local') return T('you');
+  return nameOf(st.uid) || T('player', CNAME[seatColors(G, s)[0]]);
+}
+// play one move (or one part of a 7) with card cid played as value `as`
+function playMove(G, s, cid, as, mv) {
+  const card = G.hands[s].find(c => c.id === cid); if (!card) return false;
+  if (G.phase !== 'play' || G.turn !== s) return false;
+  if (G.pend && (G.pend.cid !== cid || as !== '7')) return false;
+  const rem = G.pend ? G.pend.rem : 7;
+  const legal = seatMoves(G, s, as, rem).some(m => m.o === mv.o && m.t === mv.t && m.k === mv.k && m.to === mv.to && (m.w ? sameP(m.w, mv.w) : !mv.w));
+  if (!legal) return false;
+  const from = G.B.P[mv.o][mv.k], wfrom = mv.w ? G.B.P[mv.w[0]][mv.w[1]] : null;
+  G.B = applyB(G.B, mv);
+  const step = { o: mv.o, k: mv.k, from, path: mv.path, eat: mv.eat, w: mv.w || null, wfrom };
+  if (as === '7') {
+    if (!G.pend) G.pend = { seat: s, cid, rem: 7, o: mv.o, steps: [] };
+    G.pend.rem -= mv.steps; G.pend.steps.push(step);
+    if (G.pend.rem > 0) { G.n++; G.last = { n: G.n, kind: 'part', seat: s, v: card.v, as, steps: [step] }; G.lc = { seat: s, v: card.v, as, kind: 'play' }; return true; }
+    G.pend = null;
+    finishCard(G, s, card, as, [step], true);
+  } else finishCard(G, s, card, as, [step], false);
+  return true;
+}
+function describe(G, s, as, steps) {
+  const st = steps[steps.length - 1];
+  return { k: 'play', s, v: as, out: st.from < 0, sw: !!st.w, eat: steps.reduce((n, x) => n + x.eat.length, 0),
+    home: steps.some(x => x.path.length && x.path[x.path.length - 1] >= HOME && x.from < HOME) };
+}
+function finishCard(G, s, card, as, steps, partOfSeven) {
+  G.hands[s] = G.hands[s].filter(c => c.id !== card.id); G.discard.push(card);
+  G.n++; G.last = { n: G.n, kind: partOfSeven ? 'part' : 'play', seat: s, v: card.v, as, steps };
+  G.lc = { seat: s, v: card.v, as, kind: 'play' };
+  logp(G, describe(G, s, as, steps));
+  afterPlay(G, s);
+}
+function discardCard(G, s, cid) {
+  const card = G.hands[s].find(c => c.id === cid); if (!card) return false;
+  if (playable(G, s).length) return false;
+  if (tune.discardAll) { // house rule asked for: no move = the whole hand goes
+    const n = G.hands[s].length;
+    G.discard.push(...G.hands[s]); G.hands[s] = [];
+    G.n++; G.last = { n: G.n, kind: 'discard', seat: s, v: card.v, steps: [] };
+    G.lc = { seat: s, v: card.v, as: card.v, kind: 'discard', all: n };
+    logp(G, { k: 'discardAll', s, n });
+  } else {
+    G.hands[s] = G.hands[s].filter(c => c.id !== cid); G.discard.push(card);
+    G.n++; G.last = { n: G.n, kind: 'discard', seat: s, v: card.v, steps: [] };
+    G.lc = { seat: s, v: card.v, as: card.v, kind: 'discard' };
+    logp(G, { k: 'discard', s, v: card.v });
+  }
+  afterPlay(G, s);
+  return true;
+}
+const teamColors = (nc, t) => { const a = []; for (let c = 0; c < nc; c++) if (teamOf(c, nc) === t) a.push(c); return a; };
+function afterPlay(G, s) {
+  const nc = G.B.nc;
+  for (let t = 0; t < nTeams(nc); t++) if (teamColors(nc, t).every(c => allHome(G.B, c))) {
+    G.winner = t; G.phase = 'over'; logp(G, { k: 'win', t }); return;
+  }
+  if (G.ns > 2 && !G.done[s] && allHome(G.B, s) && G.hands[s].length) {
+    G.discard.push(...G.hands[s]); G.hands[s] = [];
+    logp(G, { k: 'finished', s });
+  }
+  nextTurn(G);
+}
+function nextTurn(G) {
+  for (let i = 1; i <= G.ns; i++) {
+    const t = (G.turn + i) % G.ns;
+    if (G.hands[t].length) { G.turn = t; return; }
+  }
+  startRound(G);
+}
+
+// ---- Bots ----------------------------------------------------------------------------
+function pawnVal(B, c, k) {
+  const p = B.P[c][k];
+  if (p < 0) return 0;
+  if (p >= HOME) return 110 + (p - HOME) * 3;
+  if (B.pieu[c][k]) return 10;
+  const NH = nhOf(B.nc), d = (p - startOf(c, B.nc) + NH) % NH;
+  return 12 + d * (72 / NH) * 1.3;
+}
+function danger(B, c, k) { // an opponent pawn a few holes behind can hit it
+  const p = B.P[c][k]; if (!onBoard(p) || B.pieu[c][k]) return 0;
+  const NH = nhOf(B.nc), t = teamOf(c, B.nc);
+  let r = 0;
+  for (let s = 0; s < B.nc; s++) { if (teamOf(s, B.nc) === t) continue;
+    for (let j = 0; j < 4; j++) { const q = B.P[s][j]; if (!onBoard(q)) continue;
+      const d = (p - q + NH) % NH; if (d >= 1 && d <= 12 && d !== 11) r += 2.5; } }
+  return r;
+}
+function scoreB(B, t) { // t: the bot's team
+  let sc = 0;
+  const opp = nTeams(B.nc) - 1;
+  for (let c = 0; c < B.nc; c++) {
+    const mine = teamOf(c, B.nc) === t;
+    for (let k = 0; k < 4; k++) {
+      const v = pawnVal(B, c, k) - (mine ? danger(B, c, k) : 0);
+      sc += mine ? v : -v * tune.botEatWeight / opp;
+    }
+  }
+  return sc;
+}
+function sevenPlans(B, o, rem, seq, out) {
+  if (out.length > 250) return;
+  if (rem === 0) { out.push(seq.slice()); return; }
+  for (const mv of movesFor(B, o, '7', rem)) { seq.push(mv); sevenPlans(applyB(B, mv), o, rem - mv.steps, seq, out); seq.pop(); }
+}
+function botPlan(G, s) {
+  const t = teamOfSeat(G, s);
+  let best = null;
+  const have = new Set(G.hands[s].map(c => c.v));
+  const consider = (cid, as, moves, cost) => {
+    let B = G.B; for (const m of moves) B = applyB(B, m);
+    const sc = scoreB(B, t) - cost + rng() * tune.botNoise;
+    if (!best || sc > best.sc) best = { sc, cid, as, moves };
+  };
+  for (const c of G.hands[s]) {
+    const vals = c.v === 'J' ? VALUES.filter(v => !have.has(v)) : [c.v];
+    const cost = c.v === 'J' ? tune.botJokerCost : 0;
+    for (const v of vals) {
+      if (v === '7') {
+        if (G.pend && G.pend.cid !== c.id) continue;
+        const rem = G.pend ? G.pend.rem : 7;
+        const cols = G.pend ? [G.pend.o] : ctrlColors(G, s);
+        for (const o of cols) { const plans = []; sevenPlans(G.B, o, rem, [], plans); for (const p of plans) consider(c.id, v, p, cost); }
+      } else {
+        if (G.pend) continue;
+        for (const m of seatMoves(G, s, v)) consider(c.id, v, [m], cost);
+      }
+    }
+  }
+  return best;
+}
+const campOf = (G, cols) => cols.reduce((n, c) => n + G.B.P[c].filter(p => p < 0).length, 0);
+function keepVal(G, s, v) {
+  const camp = campOf(G, ctrlColors(G, s));
+  return { J: 10, '7': 8, P: 6, '4': 5, '1': camp ? 9 : 3.5, '10': camp ? 9 : 4.5 }[v] ?? (2 + (+v) / 12);
+}
+function botGive(G, s) {
+  const h = G.hands[s], p = partnerSeat(G, s);
+  const pc = campOf(G, ctrlColors(G, p));
+  const starts = h.filter(c => c.v === '1' || c.v === '10');
+  const myCamp = campOf(G, ctrlColors(G, s));
+  if (pc > 0 && starts.length && (starts.length > 1 || myCamp === 0)) return starts[0].id;
+  let best = h[0];
+  for (const c of h) if (keepVal(G, s, c.v) < keepVal(G, s, best.v) && !(c.v === 'J')) best = c;
+  return best.id;
+}
+function botAct(G, s) { // one whole turn
+  if (G.phase === 'exchange') { if (G.gives[s] == null) giveCard(G, s, botGive(G, s)); return; }
+  if (G.phase !== 'play' || G.turn !== s) return;
+  const plan = botPlan(G, s);
+  if (!plan) {
+    let worst = G.hands[s][0];
+    for (const c of G.hands[s]) if (keepVal(G, s, c.v) < keepVal(G, s, worst.v)) worst = c;
+    discardCard(G, s, worst.id); return;
+  }
+  if (plan.as === '7') {
+    const steps = []; const card = G.hands[s].find(c => c.id === plan.cid);
+    for (const m of plan.moves) {
+      const from = G.B.P[m.o][m.k];
+      G.B = applyB(G.B, m); steps.push({ o: m.o, k: m.k, from, path: m.path, eat: m.eat, w: null });
+    }
+    G.pend = null;
+    finishCard(G, s, card, '7', steps, false);
+  } else playMove(G, s, plan.cid, plan.as, plan.moves[0]);
+}
+
+// =====================================================================================
+// ONLINE (the db capability of the published page; absent anywhere else)
+// =====================================================================================
+const ONLINE = { ok: false, checked: false, db: null, user: null, uid: null, names: {}, err: '' };
+const NET = { code: null, seat: -1, unsub: [], queue: Promise.resolve(), lastChange: 0, readonly: false };
+(async () => {
+  const inClaude = location.protocol !== 'file:' && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+  for (let i = 0; i < (inClaude ? 50 : 3) && !(window.claude && window.claude.use); i++) await new Promise(r => setTimeout(r, 100));
+  try {
+    if (window.claude && window.claude.use) {
+      const db = await window.claude.use('db');
+      const u = await window.claude.use('user');
+      if (db && u) { ONLINE.db = db; ONLINE.user = u; ONLINE.uid = await u.id(); ONLINE.ok = !!ONLINE.uid; }
+    }
+  } catch (e) { ONLINE.err = String(e && e.message || e); }
+  ONLINE.checked = true;
+  p2pInit();
+})();
+function p2pInit() { // outside Claude: browsers link directly once PeerJS has loaded
+  if (ONLINE.ok || ONLINE.p2p || typeof window.Peer !== 'function') return;
+  let id = ''; try { id = localStorage.getItem('tactik-uid') || ''; } catch (e) {}
+  if (!id) { id = 'u' + Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join(''); try { localStorage.setItem('tactik-uid', id); } catch (e) {} }
+  ONLINE.uid = id; ONLINE.p2p = true;
+}
+const onlineOK = () => { if (ONLINE.checked) p2pInit(); return ONLINE.ok || !!ONLINE.p2p; };
+function nameOf(uid) {
+  if (!uid) return '';
+  if (uid === ONLINE.uid) return T('you');
+  if (!(uid in ONLINE.names)) {
+    ONLINE.names[uid] = '';
+    if (ONLINE.user && ONLINE.user.profiles) ONLINE.user.profiles([uid]).then(ps => { const p = ps && ps[uid]; if (p && p.name) ONLINE.names[uid] = String(p.name).slice(0, 16); }).catch(() => {});
+  }
+  return ONLINE.names[uid];
+}
+const roomRef = code => ONLINE.db.doc('rooms/r' + code);
+function amHost() { return G && G.host === ONLINE.uid; }
+function push() { // one write at a time to the room document
+  if (P2P.on) { p2pPush(); return; }
+  if (!NET.code || NET.readonly) return;
+  const body = { g: JSON.stringify(G), n: G.n, at: Date.now() };
+  NET.queue = NET.queue.then(() => roomRef(NET.code).set(body)).catch(e => {
+    if (e && e.code === 'invalid_argument') { NET.readonly = true; netMsg = ['nowrite']; }
+    else netMsg = ['conn', e && e.code || e];
+  });
+}
+let netMsg = null; // [key, ...args]
+function subscribe(code) {
+  NET.unsub.forEach(u => u()); NET.unsub = [];
+  NET.unsub.push(roomRef(code).onSnapshot(snap => {
+    if (!snap.exists) return;
+    const d = snap.data(); let g;
+    try { g = JSON.parse(d.g); } catch (e) { return; }
+    if (G && G.mode === 'online' && g.n < G.n && !snap.metadata.hasPendingWrites) return;
+    if (G && g.n === G.n && G.mode === 'online' && G.phase === g.phase) { G.seats = g.seats; return; }
+    adoptRemote(g);
+  }, e => { netMsg = ['connLost', e && e.code]; }));
+  // the host merges seat claims and gifts
+  NET.unsub.push(ONLINE.db.collection('rooms/r' + code + '/seats').onSnapshot(qs => {
+    if (!amHost() || !G || G.phase !== 'lobby') return;
+    let ch = false;
+    for (const d of qs.docs) { const i = +d.id, b = d.data(); if (i >= 1 && i < G.ns && b && b.uid && G.seats[i].kind === 'empty' && !G.seats.some(x => x.uid === b.uid)) { G.seats[i] = { kind: 'human', uid: b.uid }; ch = true; } }
+    if (ch) { G.n++; push(); }
+  }, () => {}));
+  NET.unsub.push(ONLINE.db.collection('rooms/r' + code + '/gives').onSnapshot(qs => {
+    if (!amHost() || !G || G.phase !== 'exchange') return;
+    let ch = false;
+    for (const d of qs.docs) { const i = +d.id, b = d.data(); if (b && b.round === G.round && G.gives[i] == null && G.seats[i].kind === 'human') { if (giveCard(G, i, b.cid)) ch = true; } }
+    if (ch) { G.n++; push(); }
+  }, () => {}));
+}
+function adoptRemote(g) {
+  const prevN = G ? G.n : -1, prevB = G ? G.B : null;
+  G = g; NET.lastChange = state.t;
+  NET.seat = G.seats.findIndex(x => x.uid === ONLINE.uid);
+  view = Math.max(0, NET.seat);
+  if (G.last && G.last.n !== prevN && prevB) queueAnim(G.last, prevB);
+  if (G.phase === 'lobby') scene = 'lobby';
+  else if (G.phase === 'over') { if (scene !== 'results') { scene = 'results'; sfx.win(); } }
+  else if (scene === 'lobby' || scene === 'results' || scene === 'join') { scene = 'play'; ui.reset(); }
+  // my gift already sent but not yet merged by the host: keep showing it as given
+  if (G.phase === 'exchange' && NET.myGive && NET.myGive.round === G.round && NET.seat >= 0 && G.gives[NET.seat] == null) G.gives[NET.seat] = NET.myGive.cid;
+}
+async function createRoom() {
+  if (ONLINE.p2p) { p2pCreate(); return; }
+  if (!ONLINE.ok) return;
+  const code = String(1000 + Math.floor(Math.random() * 9000));
+  netMsg = ['creating'];
+  try {
+    const snap = await roomRef(code).get();
+    if (snap.exists) { const b = snap.data(); if (b && Date.now() - (b.at || 0) < 3 * 3600e3) return createRoom(); }
+    for (let i = 1; i <= 5; i++) await ONLINE.db.doc(`rooms/r${code}/seats/${i}`).delete().catch(() => {});
+    for (let i = 0; i <= 5; i++) await ONLINE.db.doc(`rooms/r${code}/gives/${i}`).delete().catch(() => {});
+    seed = (Date.now() & 0x7fffffff);
+    G = newGame([{ kind: 'human', uid: ONLINE.uid }, ...fill(menuPlayers - 1, () => ({ kind: 'empty' }))], 'online');
+    G.host = ONLINE.uid; G.code = code; G.n = 1;
+    NET.code = code; NET.seat = 0; view = 0; NET.readonly = false;
+    await roomRef(code).set({ g: JSON.stringify(G), n: G.n, at: Date.now() });
+    subscribe(code); scene = 'lobby'; netMsg = null;
+  } catch (e) {
+    netMsg = e && e.code === 'invalid_argument' ? ['nowrite'] : ['nocreate', e && e.code || e];
+  }
+}
+async function joinRoom(code) {
+  if (ONLINE.p2p) { p2pJoin(code); return; }
+  if (!ONLINE.ok) return;
+  netMsg = ['joining'];
+  try {
+    const snap = await roomRef(code).get();
+    if (!snap.exists) { netMsg = ['noroom']; return; }
+    const g = JSON.parse(snap.data().g);
+    let seat = g.seats.findIndex(x => x.uid === ONLINE.uid);
+    if (seat < 0) {
+      if (g.phase !== 'lobby') { netMsg = ['started']; return; }
+      for (let i = 1; i < g.ns && seat < 0; i++) {
+        if (g.seats[i].kind !== 'empty') continue;
+        const ref = ONLINE.db.doc(`rooms/r${code}/seats/${i}`);
+        const a = await ref.acquire({ holder: ONLINE.uid, ttlMs: 4000 });
+        if (!a.acquired) continue;
+        const s = await ref.get();
+        if (!s.exists || !s.data().uid) { await ref.set({ uid: ONLINE.uid, at: Date.now() }); seat = i; }
+      }
+      if (seat < 0) { netMsg = ['full']; return; }
+    }
+    NET.code = code; NET.seat = seat; view = seat; NET.readonly = false;
+    G = g; seed = g.seed; subscribe(code);
+    scene = g.phase === 'lobby' ? 'lobby' : 'play'; netMsg = null; ui.reset();
+  } catch (e) {
+    netMsg = e && e.code === 'invalid_argument' ? ['nowrite'] : ['nojoin', e && e.code || e];
+  }
+}
+function hostStart() {
+  if (!amHost() || G.phase !== 'lobby') return;
+  seed = G.seed;
+  for (let s = 0; s < G.ns; s++) if (G.seats[s].kind === 'empty') G.seats[s] = { kind: 'bot' };
+  startRound(G); G.n++; push(); scene = 'play'; ui.reset(); sfx.turn();
+}
+// a local action in an online game: apply, then write (gifts go to their own document)
+function onlineGive(cid) {
+  if (amHost()) { giveCard(G, NET.seat, cid); G.n++; push(); return; }
+  G.gives[NET.seat] = cid; // shown as waiting until the host's state comes back
+  NET.myGive = { round: G.round, cid };
+  if (P2P.on) { p2pSend({ t: 'give', seat: NET.seat, round: G.round, cid }); return; }
+  ONLINE.db.doc(`rooms/r${NET.code}/gives/${NET.seat}`).set({ round: G.round, cid, at: Date.now() }).catch(e => { netMsg = ['givefail', e && e.code]; G.gives[NET.seat] = null; });
+}
+
+// =====================================================================================
+// PEER-TO-PEER ONLINE + VOICE (the game opened from its own file or site, not in Claude)
+// PeerJS links the browsers straight to each other through its free public broker. The host's
+// browser keeps the game; everyone else sends their moves to it. Voice runs over the same links.
+// =====================================================================================
+const P2P = { on: false, peer: null, conns: [], hostConn: null, roster: [], calls: {}, audios: {}, stream: null, silent: null, micOn: false, micErr: '', joinTimer: 0 };
+const P2P_PREFIX = 'tactik-v1-room-';
+function p2pSend(m) { const c = P2P.hostConn; if (c && c.open) try { c.send(m); } catch (e) {} }
+function p2pBroadcast(m) { for (const c of P2P.conns) if (c.open) try { c.send(m); } catch (e) {} }
+function p2pPush() {
+  if (amHost()) { p2pBroadcast({ t: 'state', g: JSON.stringify(G) }); return; }
+  p2pSend({ t: 'state', g: JSON.stringify(G) });
+}
+function p2pReset() {
+  for (const k in P2P.calls) try { P2P.calls[k].close(); } catch (e) {}
+  for (const k in P2P.audios) try { P2P.audios[k].srcObject = null; } catch (e) {}
+  if (P2P.peer) try { P2P.peer.destroy(); } catch (e) {}
+  Object.assign(P2P, { on: false, peer: null, conns: [], hostConn: null, roster: [], calls: {}, audios: {} });
+  clearTimeout(P2P.joinTimer);
+}
+function rosterSend() { // the host tells everyone who is in the room, so each pair can open a voice line
+  P2P.roster = [P2P.peer.id, ...P2P.conns.filter(c => c.open).map(c => c.peer)];
+  p2pBroadcast({ t: 'roster', ids: P2P.roster });
+  callPeers();
+}
+function p2pCreate() {
+  p2pReset();
+  const code = String(1000 + Math.floor(Math.random() * 9000));
+  netMsg = ['creating'];
+  const peer = new Peer(P2P_PREFIX + code);
+  P2P.peer = peer;
+  peer.on('open', () => {
+    seed = (Date.now() & 0x7fffffff);
+    G = newGame([{ kind: 'human', uid: ONLINE.uid }, ...fill(menuPlayers - 1, () => ({ kind: 'empty' }))], 'online');
+    G.host = ONLINE.uid; G.code = code; G.n = 1;
+    P2P.on = true; NET.code = code; NET.seat = 0; view = 0; scene = 'lobby'; netMsg = null;
+    rosterSend(); startMic(false);
+  });
+  peer.on('connection', conn => {
+    conn.on('data', m => hostMsg(conn, m));
+    conn.on('close', () => { P2P.conns = P2P.conns.filter(c => c !== conn); if (P2P.peer) rosterSend(); });
+  });
+  peer.on('call', answerCall);
+  peer.on('error', e => {
+    if (e.type === 'unavailable-id') { p2pCreate(); return; }
+    netMsg = ['p2pfail', e.type];
+  });
+}
+function hostMsg(conn, m) {
+  if (!m || !G) return;
+  if (m.t === 'hello') {
+    let seat = G.seats.findIndex(x => x.uid === m.uid);
+    if (seat < 0) {
+      if (G.phase !== 'lobby') { conn.send({ t: 'err', k: 'started' }); return; }
+      seat = G.seats.findIndex(x => x.kind === 'empty');
+      if (seat < 0) { conn.send({ t: 'err', k: 'full' }); return; }
+      G.seats[seat] = { kind: 'human', uid: m.uid };
+    }
+    conn.uid = m.uid;
+    if (!P2P.conns.includes(conn)) P2P.conns.push(conn);
+    G.n++; push(); rosterSend();
+  } else if (m.t === 'state') { // a player's own move: take it if it is newer, then share it
+    let g; try { g = JSON.parse(m.g); } catch (e) { return; }
+    if (g.n > G.n) { adoptRemote(g); push(); }
+  } else if (m.t === 'give') {
+    if (G.phase === 'exchange' && m.round === G.round && G.gives[m.seat] == null && G.seats[m.seat] && G.seats[m.seat].uid === conn.uid) {
+      if (giveCard(G, m.seat, m.cid)) { G.n++; push(); }
+    }
+  }
+}
+function p2pJoin(code) {
+  p2pReset();
+  netMsg = ['joining'];
+  const peer = new Peer();
+  P2P.peer = peer;
+  peer.on('open', () => {
+    const conn = peer.connect(P2P_PREFIX + code, { reliable: true });
+    P2P.hostConn = conn;
+    conn.on('open', () => conn.send({ t: 'hello', uid: ONLINE.uid }));
+    conn.on('data', m => {
+      if (!m) return;
+      if (m.t === 'err') { netMsg = [m.k]; return; }
+      if (m.t === 'roster') { P2P.roster = m.ids || []; callPeers(); return; }
+      if (m.t === 'state') {
+        let g; try { g = JSON.parse(m.g); } catch (e) { return; }
+        clearTimeout(P2P.joinTimer);
+        if (!P2P.on) { P2P.on = true; NET.code = code; netMsg = null; G = null; startMic(false); }
+        if (!G || g.n >= G.n) adoptRemote(g);
+      }
+    });
+    conn.on('close', () => { netMsg = ['hostLeft']; });
+  });
+  peer.on('call', answerCall);
+  peer.on('error', e => { netMsg = e.type === 'peer-unavailable' ? ['noroom'] : ['p2pfail', e.type]; });
+  P2P.joinTimer = setTimeout(() => { if (!P2P.on) netMsg = ['noroom']; }, 9000);
+}
+// ---- voice: one audio line between every pair of players in the room
+function silentStream() {
+  if (!P2P.silent) { try { const ac = (audio && audio.ac) || new (window.AudioContext || window.webkitAudioContext)(); P2P.silent = ac.createMediaStreamDestination().stream; } catch (e) { P2P.silent = null; } }
+  return P2P.silent;
+}
+async function startMic(turnOn) {
+  if (!P2P.stream) {
+    try {
+      P2P.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      P2P.micErr = '';
+      const track = P2P.stream.getAudioTracks()[0];
+      track.enabled = false;
+      for (const k in P2P.calls) { const pc = P2P.calls[k].peerConnection; const snd = pc && pc.getSenders().find(x => !x.track || x.track.kind === 'audio'); if (snd) snd.replaceTrack(track).catch(() => {}); }
+    } catch (e) { P2P.micErr = 'micDenied'; P2P.micOn = false; return; }
+  }
+  if (turnOn !== undefined) { P2P.micOn = turnOn; P2P.stream.getAudioTracks().forEach(t => { t.enabled = turnOn; }); }
+}
+function toggleMic() { startAudio(); startMic(!P2P.micOn); sfx.card(); }
+function callPeers() {
+  if (!P2P.peer) return;
+  const me = P2P.peer.id;
+  for (const id of P2P.roster) {
+    if (id === me || P2P.calls[id] || me > id) continue; // the smaller id rings, so each pair calls once
+    const st = P2P.stream || silentStream(); if (!st) continue;
+    try { setupCall(P2P.peer.call(id, st)); } catch (e) {}
+  }
+}
+function answerCall(call) { const st = P2P.stream || silentStream(); try { call.answer(st || undefined); } catch (e) {} setupCall(call); }
+function setupCall(call) {
+  if (!call) return;
+  P2P.calls[call.peer] = call;
+  call.on('stream', rs => {
+    let a = P2P.audios[call.peer];
+    if (!a) { a = new Audio(); a.autoplay = true; P2P.audios[call.peer] = a; }
+    a.srcObject = rs; a.play().catch(() => {});
+  });
+  const end = () => { delete P2P.calls[call.peer]; const a = P2P.audios[call.peer]; if (a) a.srcObject = null; delete P2P.audios[call.peer]; };
+  call.on('close', end); call.on('error', end);
+}
+function micButton(x, y, label = true) { // a drawn microphone: lit when on, struck through when off
+  if (!P2P.on) return;
+  const on = P2P.micOn, w = 44, h = 32;
+  shadowed(() => { ctx.fillStyle = on ? '#5f9e6e' : '#f3e4d4'; rrect(x, y, w, h, 16); ctx.fill(); }, 6, 1, 0.12);
+  const cx = x + w / 2, cy = y + h / 2, col = on ? '#fff' : UI.ink;
+  ctx.fillStyle = col; rrect(cx - 4, cy - 10, 8, 13, 4); ctx.fill();
+  ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(cx, cy - 2, 7, 0.1 * Math.PI, 0.9 * Math.PI); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cx, cy + 5); ctx.lineTo(cx, cy + 10); ctx.stroke();
+  if (!on) { ctx.strokeStyle = '#c4473c'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(cx - 11, cy - 11); ctx.lineTo(cx + 11, cy + 11); ctx.stroke(); }
+  ui.buttons.push({ x, y, w, h, fn: toggleMic });
+  const n = Object.keys(P2P.audios).length;
+  if (label) text((on ? T('micOn') : T('micOff')) + (n ? ' · ' + T('voices', n) : ''), x - 8, cy, 12, P2P.micErr ? '#c4473c' : UI.sub, 'right', '700');
+  if (P2P.micErr) text(T(P2P.micErr), x + w, y + h + 12, 12, '#c4473c', 'right', '700');
+}
+
+// =====================================================================================
+// LANGUAGE (English / Français), chosen on the title screen or the panel's switch
+// =====================================================================================
+const STR = {
+  en: {
+    c_y: 'Yellow', c_g: 'Green', c_r: 'Red', c_b: 'Blue', c_k: 'Black', c_w: 'White', players: 'Players', p2: '1 vs 1', p4: '2 vs 2', p6: '3 teams', you: 'You', player: 'Player {0}', swapcard: 'Swap',
+    local: 'Play vs computer', create: 'Create online room', join: 'Join with a code', welcome: 'Welcome',
+    tagline: 'The team race of cards and pawns', onlineOnly: 'Online play works on the published Claude page, signed in.', checking: 'Checking online play...',
+    r1: '2, 4 or 6 players: alone with two colours, or in teams of two.', r2: 'Partners sit opposite. First side with all 8 pawns home wins.',
+    r3: '1 / 10: bring a pawn out or move · 4: move back', r4: '7: split it, captures every pawn it passes', r5: 'Swap: trade places · Joker: any card',
+    r6: 'A pawn on its start hole is safe and blocks everyone.',
+    k1: 'Tap a card, then a pawn, then a spot', k2: 'Space: let the computer play your turn', k3: 'M: sound on / off',
+    round: 'Round {0}', room: 'Room {0}',
+    give: 'Pick a card to give your partner', waitGive: 'The others are choosing a card for their partner...',
+    turnOf: "{0}'s turn", thinking: 'thinking...', noMove: 'No move possible', noMoveSub: 'Pick a card to discard', noMoveAll: 'Throw away all your cards', allBtn: 'Throw all cards', l_discardAll: '{0}: no move, threw away {1} cards', toast: 'Your turn!', toastGive: 'Give a card to your partner', order: 'Turn order', threw: 'threw {0} cards',
+    seven: 'Finish the 7: {0} left', sevenSub: 'Pick a pawn and a spot', yourTurn: 'Your turn: pick a card',
+    helping: "You're moving {0}'s pawns", both: 'You play {0}: move either colour', joker: 'Play the Joker as...', cant: "This card can't be played now", cantSub: 'Pick another card',
+    pickPawn: 'Pick a highlighted pawn', pickSpot: 'Pick where it goes', capture: '× captures a pawn',
+    giveBtn: 'Give to partner', discardBtn: 'Discard', changeBtn: 'Other card', helpBtn: 'Help me',
+    noCards: 'No cards left this round',
+    l_round: 'Round {0}: {1} cards each', l_swapped: 'Partners passed each other one card', l_out: ' brings a pawn out', l_sw: '',
+    l_eat: ' and captures {0}', l_home: ' and reaches home', l_discard: '{0}: discarded {1} (no move)', l_finished: '{0}: all pawns home, now helping partner', l_win: '{0} win!',
+    won: 'You win!', lost: 'You lose', resSub: '{0} brought all 8 pawns home', rounds: 'in {0} rounds', again: 'New game', hostAgain: 'The room host can start a new game',
+    enterCode: 'Enter the room code', del: 'Delete', back: 'Back', roomTitle: 'Room code', shareCode: 'Send this code to your friends. They open this same page.',
+    host: ' (host)', empty: 'Empty: a bot will play', team: 'Team {0}', start: 'Start the game', waitHost: 'Waiting for the host to start...', leave: 'Leave',
+    nowrite: 'You can’t play on this page yet: ask its owner to share it with you as Editor.', conn: 'Connection problem: {0}', connLost: 'Connection lost ({0}). Reload the page.',
+    creating: 'Creating the room...', joining: 'Joining...', noroom: 'No room with this code.', started: 'This game has already started.', full: 'This room is full.',
+    nocreate: 'Couldn’t create a room ({0})', p2pfail: 'Online link failed ({0}). Check your internet.', hostLeft: 'The host left the room.', needNet: 'Online play and voice need internet.', micOn: 'Mic on', micOff: 'Mic off', voices: '{0} connected', micDenied: 'Microphone blocked: allow it in Chrome', nojoin: 'Couldn’t join ({0})', givefail: 'The card wasn’t sent ({0})',
+    left: '{0} left', discarded: 'discarded', asJ: 'played as {0}', pawn: 'Pawn', pieu: 'safe', back2: 'Card back', soundOff: 'sound off', you2: 'you', partner: 'partner',
+    cards: { s: 'START', m: 'MOVE', b: 'BACK', sw: 'SWAP', j: 'JOKER', seven: 'MOVE 7 × 1', any: 'any card' },
+  },
+  fr: {
+    c_y: 'Jaune', c_g: 'Vert', c_r: 'Rouge', c_b: 'Bleu', c_k: 'Noir', c_w: 'Blanc', players: 'Joueurs', p2: '1 contre 1', p4: '2 contre 2', p6: '3 équipes', you: 'Vous', player: 'Joueur {0}', swapcard: 'Permuter',
+    local: 'Jouer contre l’ordi', create: 'Créer une partie en ligne', join: 'Rejoindre avec un code', welcome: 'Bienvenue',
+    tagline: 'La course en équipe, avec cartes et pions', onlineOnly: 'Le jeu en ligne marche sur la page Claude publiée, connecté.', checking: 'Vérification du jeu en ligne...',
+    r1: '2, 4 ou 6 joueurs : seul avec deux couleurs, ou en équipes de deux.', r2: 'Partenaires face à face. Le 1er camp à rentrer ses 8 pions gagne.',
+    r3: '1 / 10 : sortir un pion ou avancer · 4 : reculer', r4: '7 : à répartir, mange tous les pions dépassés', r5: 'Permuter : échanger deux pions · Joker : n’importe quelle carte',
+    r6: 'Un pion sur sa case départ (pieu) est protégé et bloque tout le monde.',
+    k1: 'Touchez une carte, puis un pion, puis une case', k2: 'Espace : l’ordi joue votre tour', k3: 'M : son',
+    round: 'Manche {0}', room: 'Salle {0}',
+    give: 'Choisissez une carte pour votre partenaire', waitGive: 'Les autres choisissent une carte pour leur partenaire...',
+    turnOf: 'Au tour de {0}', thinking: 'réfléchit...', noMove: 'Aucun coup possible', noMoveSub: 'Choisissez une carte à défausser', noMoveAll: 'Jetez toutes vos cartes', allBtn: 'Jeter toutes les cartes', l_discardAll: '{0} : aucun coup, jette {1} cartes', toast: 'À vous !', toastGive: 'Donnez une carte à votre partenaire', order: 'Ordre du jeu', threw: 'jette {0} cartes',
+    seven: 'Finissez le 7 : reste {0}', sevenSub: 'Choisissez un pion et une case', yourTurn: 'À vous : choisissez une carte',
+    helping: 'Vous jouez les pions {0}', both: 'Vous jouez {0} : bougez l\u2019une ou l\u2019autre couleur', joker: 'Jouer le Joker comme...', cant: 'Cette carte ne peut pas être jouée', cantSub: 'Choisissez une autre carte',
+    pickPawn: 'Choisissez un pion en surbrillance', pickSpot: 'Choisissez la case d’arrivée', capture: '× mange un pion',
+    giveBtn: 'Donner', discardBtn: 'Défausser', changeBtn: 'Autre carte', helpBtn: 'Aide',
+    noCards: 'Plus de cartes pour cette manche',
+    l_round: 'Manche {0} : {1} cartes chacun', l_swapped: 'Les partenaires ont échangé une carte', l_out: ' sort un pion', l_sw: '',
+    l_eat: ' et mange {0}', l_home: ' et rentre à la maison', l_discard: '{0} défausse {1} (aucun coup)', l_finished: '{0} a tout rentré et aide son partenaire', l_win: '{0} gagnent !',
+    won: 'Gagné !', lost: 'Perdu', resSub: '{0} ont rentré leurs 8 pions', rounds: 'en {0} manches', again: 'Nouvelle partie', hostAgain: 'L’hôte peut lancer une nouvelle partie',
+    enterCode: 'Entrez le code de la salle', del: 'Effacer', back: 'Retour', roomTitle: 'Code de la salle', shareCode: 'Envoyez ce code à vos amis. Ils ouvrent cette même page.',
+    host: ' (hôte)', empty: 'Libre : un bot jouera', team: 'Équipe {0}', start: 'Lancer la partie', waitHost: 'En attente de l’hôte...', leave: 'Quitter',
+    nowrite: 'Vous ne pouvez pas encore jouer ici : demandez au propriétaire de partager la page avec vous en Éditeur.', conn: 'Problème de connexion : {0}', connLost: 'Connexion perdue ({0}). Rechargez la page.',
+    creating: 'Création de la salle...', joining: 'Connexion...', noroom: 'Aucune salle avec ce code.', started: 'La partie a déjà commencé.', full: 'La salle est pleine.',
+    nocreate: 'Impossible de créer la salle ({0})', p2pfail: 'Connexion en ligne impossible ({0}). Vérifiez internet.', hostLeft: 'L’hôte a quitté la salle.', needNet: 'Le jeu en ligne et la voix ont besoin d’internet.', micOn: 'Micro ouvert', micOff: 'Micro coupé', voices: '{0} connecté(s)', micDenied: 'Micro bloqué : autorisez-le dans Chrome', nojoin: 'Impossible de rejoindre ({0})', givefail: 'La carte n’a pas été envoyée ({0})',
+    left: 'reste {0}', discarded: 'défaussée', asJ: 'jouée comme {0}', pawn: 'Pion', pieu: 'Pieu', back2: 'Dos de carte', soundOff: 'son coupé', you2: 'vous', partner: 'partenaire',
+    cards: { s: 'DÉMARRER', m: 'AVANCER', b: 'RECULER', sw: 'PERMUTER', j: 'JOKER', seven: 'AVANCER 7 × 1', any: 'n’importe quelle carte' },
+  },
+};
+let LANG = 'en';
+try { const l = localStorage.getItem('tactik-lang'); if (l === 'en' || l === 'fr') LANG = l; else if ((navigator.language || '').startsWith('fr')) LANG = 'fr'; } catch (e) {}
+if (params.get('lang') === 'fr' || params.get('lang') === 'en') LANG = params.get('lang');
+function setLang(l) { LANG = l; try { localStorage.setItem('tactik-lang', l); } catch (e) {} sfx.card(); }
+function T(k, ...a) { const s = STR[LANG][k] ?? STR.en[k] ?? k; return typeof s === 'string' ? s.replace(/\{(\d)\}/g, (_, i) => a[+i]) : s; }
+function logText(e) {
+  if (typeof e === 'string') return e;
+  if (e.k === 'round') return T('l_round', e.r, e.n);
+  if (e.k === 'swapped') return T('l_swapped');
+  if (e.k === 'discardAll') return T('l_discardAll', seatName(G, e.s), e.n);
+  if (e.k === 'discard') return T('l_discard', seatName(G, e.s), vLabel(e.v));
+  if (e.k === 'finished') return T('l_finished', seatName(G, e.s));
+  if (e.k === 'win') return T('l_win', teamName(e.t));
+  if (e.k === 'play') return `${seatName(G, e.s)}: ${vLabel(e.v)}` + (e.out ? T('l_out') : '') + (e.sw ? T('l_sw') : '') + (e.eat ? T('l_eat', e.eat) : '') + (e.home ? T('l_home') : '');
+  return '';
+}
+const teamName = t => teamColors(curNC(), t).map(c => CNAME[c]).join(' + ');
+const netText = () => netMsg ? T(netMsg[0], netMsg[1]) : '';
+
+// =====================================================================================
+// VIEW: a clean, modern table: white board, flat colour tokens, crisp cards
+// =====================================================================================
+const UI = { bg: '#ecd9c6', card: '#fffaf3', ink: '#3b2a20', sub: '#8c7666', line: '#efe2d4', hole: '#e6d3bf', soft: '#f7ece0', accent: '#e07a5f', board: '#f6e7d3' };
+let L = {};
+function layout() {
+  const BS = 700, bx = 10, by = 10;
+  const side = BS * 0.72, x0 = bx + (BS - side) / 2, y0 = by + (BS - side) / 2;
+  L = { bx, by, BS, x0, y0, x1: x0 + side, y1: y0 + side, side, cx: bx + BS / 2, cy: by + BS / 2 };
+  if (PORTRAIT) Object.assign(L, { px: 10, py: 720, pw: 700, ph: H - 730 });
+  else Object.assign(L, { px: 725, py: 10, pw: 545, ph: 700 });
+}
+let view = 0; // the colour sitting at the bottom
+const SEGv = () => segOf(curNC()), NHv = () => nhOf(curNC());
+function poly() { // the track's corners for this board: a square (4 colours) or a hexagon (6)
+  const nc = curNC();
+  if (L._pk === nc) return L._poly;
+  let pts;
+  if (nc === 4) pts = [[L.x1, L.y1], [L.x0, L.y1], [L.x0, L.y0], [L.x1, L.y0]];
+  else { const R = L.BS * 0.415, a0 = Math.PI / 2 - Math.PI / nc; pts = []; for (let i = 0; i < nc; i++) { const a = a0 + i * 2 * Math.PI / nc; pts.push([L.cx + R * Math.cos(a), L.cy + R * Math.sin(a)]); } }
+  L._pk = nc; L._poly = pts; return pts;
+}
+const sideLen = () => { const p = poly(); return Math.hypot(p[1][0] - p[0][0], p[1][1] - p[0][1]); };
+const sp = () => sideLen() / SEGv();
+function sideFrame(vs) {
+  const p = poly(), a = p[vs], b = p[(vs + 1) % p.length], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, nl = Math.hypot(L.cx - mx, L.cy - my);
+  return { ox: a[0], oy: a[1], tx: (b[0] - a[0]) / len, ty: (b[1] - a[1]) / len, nx: (L.cx - mx) / nl, ny: (L.cy - my) / nl, len };
+}
+function polyPath(grow) { // the track outline pushed out (grow > 0) or in by grow pixels
+  const p = poly(), nc = p.length, ap = Math.hypot(p[0][0] - L.cx, p[0][1] - L.cy) * Math.cos(Math.PI / nc), k = 1 + grow / ap;
+  ctx.beginPath(); p.forEach(([x, y], i) => { const X = L.cx + (x - L.cx) * k, Y = L.cy + (y - L.cy) * k; i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); }); ctx.closePath();
+}
+function trackXY(i) {
+  const SEG = SEGv(), NH = NHv(), vi = (i - SEG * view + NH * 2) % NH;
+  const vs = Math.floor(vi / SEG), u = (vi % SEG) * sp(), f = sideFrame(vs);
+  return { x: f.ox + f.tx * u, y: f.oy + f.ty * u };
+}
+const vseat = c => (c - view + curNC()) % curNC();
+function posXY(pos, c, k) {
+  const f = sideFrame(vseat(c)), s0 = trackXY(startOf(c, curNC())), g = sp();
+  if (pos < 0) { const t = (k - 1.5) * g * 0.95; return { x: s0.x - f.nx * g * 1.95 + f.tx * t, y: s0.y - f.ny * g * 1.95 + f.ty * t }; }
+  if (pos >= HOME) { const h = pos - HOME + 1; return { x: s0.x + f.nx * g * h * 1.02, y: s0.y + f.ny * g * h * 1.02 }; }
+  return trackXY(pos);
+}
+function tint(hex, a) { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; }
+function shadowed(fn, blur = 18, y = 6, a = 0.12) { ctx.save(); ctx.shadowColor = `rgba(90,50,25,${a * 1.4})`; ctx.shadowBlur = blur; ctx.shadowOffsetY = y; fn(); ctx.restore(); }
+function panelBox(x, y, w, h, r = 24) { shadowed(() => { ctx.fillStyle = UI.card; rrect(x, y, w, h, r); ctx.fill(); }); }
+function hole(x, y, r) { // a hole drilled into the wood: shaded inside, lit lower rim
+  ctx.fillStyle = '#d2b799'; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+  const g = ctx.createLinearGradient(0, y - r, 0, y + r);
+  g.addColorStop(0, 'rgba(95,60,30,0.55)'); g.addColorStop(0.55, 'rgba(95,60,30,0.08)'); g.addColorStop(1, 'rgba(95,60,30,0)');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,248,236,0.9)'; ctx.lineWidth = Math.max(1, r * 0.16); ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(x, y, r, Math.PI * 0.15, Math.PI * 0.85); ctx.stroke();
+}
+function ring(x, y, r, col, w = 3) { ctx.strokeStyle = col; ctx.lineWidth = w; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.stroke(); }
+// a turned peg standing in its hole, seen from above and a little in front; lift raises it for a hop
+function peg(x, y, c, r, opts = {}) {
+  const lift = opts.lift || 0, h = r * 0.62, yb = y + r * 0.22 - lift, yt = yb - h;
+  ctx.save();
+  const sh = Math.max(0.35, 1 - lift / (r * 3));
+  ctx.fillStyle = `rgba(80,40,15,${0.28 * sh})`; ctx.beginPath(); ctx.ellipse(x + r * 0.22, y + r * 0.42, r * 1.05 * sh, r * 0.62 * sh, 0, 0, 7); ctx.fill();
+  // body: the side of the peg
+  const sg = ctx.createLinearGradient(x - r, 0, x + r, 0);
+  sg.addColorStop(0, COLDARK[c]); sg.addColorStop(0.35, COLORS[c]); sg.addColorStop(0.7, COLDARK[c]); sg.addColorStop(1, COLDARK[c]);
+  ctx.fillStyle = sg; ctx.beginPath(); ctx.arc(x, yb, r * 0.96, 0, Math.PI); ctx.lineTo(x - r * 0.96, yt); ctx.lineTo(x + r * 0.96, yt); ctx.closePath(); ctx.fill();
+  // top: a domed disc
+  const tg = ctx.createRadialGradient(x - r * 0.35, yt - r * 0.4, r * 0.1, x, yt, r);
+  tg.addColorStop(0, '#fffaf0'); tg.addColorStop(0.25, COLORS[c]); tg.addColorStop(1, COLDARK[c]);
+  ctx.fillStyle = tg; ctx.beginPath(); ctx.arc(x, yt, r, 0, 7); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(x, yt, r * 0.66, 0, 7); ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.lineWidth = Math.max(1.2, r * 0.13); ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(x, yt, r * 0.74, Math.PI * 1.08, Math.PI * 1.42); ctx.stroke();
+  if (opts.pieu) { // the safe pawn shows its ringed end
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = Math.max(2, r * 0.2); ctx.beginPath(); ctx.arc(x, yt, r * 0.44, 0, 7); ctx.stroke();
+    ctx.fillStyle = COLDARK[c]; ctx.beginPath(); ctx.arc(x, yt, r * 0.15, 0, 7); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// ---- cards ----
+const CARDCOL = v => v === '1' || v === '10' ? '#4f9fc9' : v === '4' ? '#9a6fc0' : v === '7' || v === 'P' ? '#e0645a' : v === 'J' ? '#5fae7a' : '#eea23c';
+const CARDLBL = v => { const c = T('cards'); return v === '1' || v === '10' ? c.s : v === '4' ? c.b : v === 'P' ? c.sw : v === 'J' ? c.j : v === '7' ? c.seven : c.m; };
+function arrow(x0, y0, x1, y1, w, col) {
+  const a = Math.atan2(y1 - y0, x1 - x0);
+  ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = w; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1 - Math.cos(a) * w * 1.2, y1 - Math.sin(a) * w * 1.2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x1 - Math.cos(a - 0.5) * w * 3, y1 - Math.sin(a - 0.5) * w * 3);
+  ctx.lineTo(x1 - Math.cos(a + 0.5) * w * 3, y1 - Math.sin(a + 0.5) * w * 3); ctx.closePath(); ctx.fill();
+}
+function token(x, y, s, col) { // the little pawn icon on cards: a disc on a base
+  ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y - s * 0.25, s * 0.42, 0, 7); ctx.fill();
+  rrect(x - s * 0.5, y + s * 0.2, s, s * 0.32, s * 0.12); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.55)'; ctx.beginPath(); ctx.arc(x - s * 0.12, y - s * 0.38, s * 0.12, 0, 7); ctx.fill();
+}
+function star(x, y, r, col) {
+  ctx.fillStyle = col; ctx.beginPath();
+  for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? r * 0.45 : r; ctx.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr); }
+  ctx.closePath(); ctx.fill();
+}
+function drawCard(x, y, w, h, v, opts = {}) {
+  const r = w * 0.1;
+  ctx.save();
+  shadowed(() => { ctx.fillStyle = '#fffaf2'; rrect(x, y, w, h, r); ctx.fill(); }, w * 0.14, w * 0.05, 0.18);
+  if (opts.back) {
+    ctx.beginPath(); rrect(x, y, w, h, r); ctx.clip();
+    const g = ctx.createLinearGradient(x, y, x + w, y + h); g.addColorStop(0, '#e07a5f'); g.addColorStop(1, '#c4554a');
+    ctx.fillStyle = g; ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = Math.max(1, w * 0.04);
+    ctx.beginPath(); ctx.arc(x + w / 2, y + h / 2, w * 0.28, 0, 7); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x + w / 2, y + h / 2, w * 0.14, 0, 7); ctx.stroke();
+    ctx.restore(); return;
+  }
+  const col = CARDCOL(v);
+  ctx.save(); ctx.beginPath(); rrect(x, y, w, h, r); ctx.clip();
+  ctx.fillStyle = col; ctx.fillRect(x, y, w, h * 0.2);
+  ctx.restore();
+  text(CARDLBL(v), x + w / 2, y + h * 0.1, Math.max(7, w * (CARDLBL(v).length > 9 ? 0.085 : 0.11)), '#fff', 'center', '700');
+  const cx = x + w / 2, cy = y + h * 0.5;
+  if (v === 'P') {
+    ctx.lineWidth = w * 0.055; ctx.strokeStyle = col; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.arc(cx, cy + h * 0.04, w * 0.25, Math.PI * 1.12, Math.PI * 1.88); ctx.stroke();
+    arrow(cx + w * 0.19, cy + h * 0.04 - w * 0.17, cx + w * 0.255, cy + h * 0.04 - w * 0.04, w * 0.05, col);
+    ctx.beginPath(); ctx.arc(cx, cy + h * 0.04, w * 0.25, Math.PI * 0.12, Math.PI * 0.88); ctx.stroke();
+    arrow(cx - w * 0.19, cy + h * 0.04 + w * 0.17, cx - w * 0.255, cy + h * 0.04 + w * 0.04, w * 0.05, col);
+    token(cx - w * 0.11, cy + h * 0.04, w * 0.13, '#eea23c'); token(cx + w * 0.11, cy + h * 0.04, w * 0.13, '#4f9fc9');
+  } else if (v === 'J') {
+    star(cx, cy + h * 0.02, w * 0.28, col);
+    text('?', cx, cy + h * 0.03, w * 0.22, '#fff', 'center', '800');
+    text(T('cards').any, cx, y + h * 0.86, Math.max(7, w * 0.085), UI.sub, 'center', '600');
+  } else {
+    const big = v === '4' ? '−4' : v;
+    text(big, cx, cy - h * 0.02, w * (big.length > 1 ? 0.36 : 0.46), col, 'center', '800');
+    const yy = y + h * 0.82;
+    token(cx - w * 0.22, yy, w * 0.12, col);
+    if (v === '4') arrow(cx + w * 0.3, yy, cx - w * 0.04, yy, w * 0.045, col);
+    else if (v === '7') { for (let i = 0; i < 3; i++) arrow(cx - w * 0.06 + i * w * 0.12, yy, cx + w * 0.04 + i * w * 0.12, yy, w * 0.035, col); }
+    else if (v === '1' || v === '10') { ctx.strokeStyle = col; ctx.lineWidth = w * 0.03; ctx.beginPath(); ctx.ellipse(cx - w * 0.22, yy + w * 0.09, w * 0.11, w * 0.035, 0, 0, 7); ctx.stroke(); arrow(cx - w * 0.03, yy, cx + w * 0.3, yy, w * 0.045, col); }
+    else arrow(cx - w * 0.04, yy, cx + w * 0.3, yy, w * 0.045, col);
+  }
+  if (opts.dim) { ctx.fillStyle = 'rgba(247,236,224,0.72)'; rrect(x, y, w, h, r); ctx.fill(); }
+  if (opts.sel) { ctx.strokeStyle = UI.accent; ctx.lineWidth = 4; rrect(x - 3, y - 3, w + 6, h + 6, r + 3); ctx.stroke(); }
+  ctx.restore();
+}
+
+// ---- animation of moves ----
+let anims = [];
+function queueAnim(last, prevB) {
+  if (last && last.kind === 'exchange') { passFlights(); return; }
+  if (!last || !last.steps || !last.steps.length) { if (last && last.kind === 'play') sfx.card(); return; }
+  let B = prevB;
+  for (const st of last.steps) {
+    const pts = [posXY(st.from, st.o, st.k)];
+    for (const p of st.path) pts.push(posXY(p, st.o, st.k));
+    if (st.w) pts.splice(0, pts.length, posXY(st.from, st.o, st.k), posXY(st.wfrom, st.w[0], st.w[1]));
+    const ghosts = st.eat.map(([s, j]) => ({ c: s, s, j, ...posXY(B.P[s][j], s, j) }));
+    const enters = st.path.length && st.path[st.path.length - 1] >= HOME && st.from < HOME;
+    anims.push({ o: st.o, k: st.k, pts, t: 0, dur: Math.max(0.2, (pts.length - 1) * tune.animStep), ghosts, w: st.w, wpts: st.w ? [pts[1], pts[0]] : null, enters });
+    B = applyB(B, { t: st.w ? 'swap' : 'fwd', o: st.o, k: st.k, to: st.w ? 0 : st.path[st.path.length - 1], w: st.w, eat: st.eat });
+  }
+  sfx.card();
+}
+const poofs = [], flies = []; // flies: captured pawns sailing back to their camp
+function updateAnims(dt) {
+  const a = anims[0];
+  if (a) {
+    const before = Math.floor(a.t / tune.animStep);
+    a.t += dt;
+    if (Math.floor(a.t / tune.animStep) !== before && a.t < a.dur) sfx.peg();
+    if (a.t >= a.dur) {
+      anims.shift(); sfx.peg();
+      if (a.ghosts.length) { sfx.eat(); for (const gh of a.ghosts) { for (let i = 0; i < 12; i++) poofs.push({ x: gh.x, y: gh.y, vx: (rng() - 0.5) * 160, vy: (rng() - 0.5) * 160, life: 0.5, c: gh.c }); const to = posXY(-1, gh.s, gh.j); flies.push({ c: gh.c, s: gh.s, j: gh.j, x0: gh.x, y0: gh.y, x1: to.x, y1: to.y, t: 0, dur: tune.flyTime }); } }
+      if (a.enters) sfx.home();
+    }
+  }
+  for (const f of passes) f.t += dt;
+  while (passes.length && passes.every(f => f.t >= f.dur)) passes.length = 0;
+  for (const f of flies) f.t += dt;
+  while (flies.length && flies[0].t >= flies[0].dur) { flies.shift(); sfx.peg(); }
+  for (const p of poofs) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; }
+  while (poofs.length && poofs[0].life <= 0) poofs.shift();
+}
+const animating = () => anims.length > 0 || flies.length > 0 || passes.length > 0;
+// partners passing a card: each card back flies from the giver to the partner
+const passes = [];
+function seatSpot(s) { // where a seat sits on screen: my hand for me, the name label for the others
+  if (s === mySeat()) return { x: L.px + L.pw / 2, y: L.py + L.ph - 100 };
+  const c = seatColors(G, s)[0], f = sideFrame(vseat(c)), g = sp();
+  return { x: f.ox + f.tx * f.len * 0.8 + f.nx * g * 2.3, y: f.oy + f.ty * f.len * 0.8 + f.ny * g * 2.3 + 20 };
+}
+function passFlights() {
+  for (let s = 0; s < G.ns; s++) { const a = seatSpot(s), b = seatSpot(partnerSeat(G, s)); passes.push({ x0: a.x, y0: a.y, x1: b.x, y1: b.y, t: -s * 0.08, dur: tune.passTime }); }
+  sfx.card();
+}
+function drawPasses() {
+  for (const f of passes) {
+    if (f.t < 0) continue;
+    const e = Math.min(1, f.t / f.dur), q = e * e * (3 - 2 * e), x = f.x0 + (f.x1 - f.x0) * q, y = f.y0 + (f.y1 - f.y0) * q - Math.sin(e * Math.PI) * 60;
+    ctx.save(); ctx.translate(x, y); ctx.rotate((q - 0.5) * 0.8); drawCard(-17, -24, 34, 48, '', { back: true }); ctx.restore();
+  }
+}
+
+// ---- UI state (never synced) ----
+const ui = {
+  card: null, as: null, pawn: null, chooser: false, giveSel: null, buttons: [], targets: [], pawnHits: [], cardHits: [],
+  reset() { this.card = null; this.as = null; this.pawn = null; this.chooser = false; this.giveSel = null; },
+};
+let G = null;
+function mySeat() { return G.mode === 'local' ? 0 : NET.seat; }
+function myTurn() { return G && G.phase === 'play' && G.turn === mySeat() && !animating(); }
+function currentMoves() {
+  if (!ui.card || !ui.as) return [];
+  return seatMoves(G, mySeat(), ui.as, G.pend ? G.pend.rem : 7);
+}
+function afterLocalChange() { if (G.mode === 'online') push(); }
+function doMove(mv) {
+  const prevB = G.B, s = mySeat();
+  if (playMove(G, s, ui.card.id, ui.as, mv)) {
+    queueAnim(G.last, prevB);
+    if (!G.pend) ui.reset(); else { ui.pawn = null; autoPawn(); }
+    afterLocalChange();
+    if (G.phase === 'over') toResults();
+  } else sfx.bad();
+}
+function autoMine() {
+  const s = mySeat();
+  if (G.phase === 'exchange' && G.gives[s] == null) { const cid = botGive(G, s); if (G.mode === 'online') onlineGive(cid); else { const pb = G.B; giveCard(G, s, cid); if (G.phase === 'play') queueAnim(G.last, pb); } sfx.card(); ui.reset(); return; }
+  if (!myTurn()) return;
+  const prevB = G.B; botAct(G, s); queueAnim(G.last, prevB); ui.reset(); afterLocalChange();
+  if (G.phase === 'over') toResults();
+}
+function toResults() { scene = 'results'; sfx.win(); events.push({ type: 'over', winner: G.winner }); }
+
+// ---- taps ----
+function inR(t, r) { return t.x >= r.x && t.x <= r.x + r.w && t.y >= r.y && t.y <= r.y + r.h; }
+function handleTap(t) { for (const b of ui.buttons) if (inR(t, b) && !b.off) { b.fn(); return true; } return false; }
+function autoPawn() { // one pawn can move: pick it, so the destinations show at once
+  const ms = currentMoves(), keys = new Set(ms.map(m => m.o + ':' + m.k));
+  if (keys.size === 1) ui.pawn = [ms[0].o, ms[0].k];
+}
+function playTap(t) {
+  if (handleTap(t)) return;
+  const s = mySeat();
+  if (!G || s < 0) return;
+  if (G.phase === 'exchange') {
+    if (G.gives[s] != null) return;
+    for (const h of ui.cardHits) if (inR(t, h)) { ui.giveSel = h.card.id; sfx.card(); return; }
+    return;
+  }
+  if (!myTurn()) return;
+  const R = PORTRAIT ? tune.tapPhone : 20, near = list => { let b = null, bd = R; for (const it of list) { const d = Math.hypot(t.x - it.x, t.y - it.y); if (d < bd) { bd = d; b = it; } } return b; };
+  const tg = near(ui.targets); if (tg) { doMove(tg.mv); return; }
+  const ph = near(ui.pawnHits);
+  if (ph) {
+    const mv = currentMoves().filter(m => m.o === ph.o && m.k === ph.k);
+    if (mv.length === 1) { doMove(mv[0]); return; }
+    ui.pawn = [ph.o, ph.k]; sfx.peg(); return;
+  }
+  for (const h of ui.cardHits) if (inR(t, h)) {
+    if (G.pend) return;
+    ui.card = h.card; ui.pawn = null;
+    if (h.card.v === 'J') { ui.as = null; ui.chooser = true; } else { ui.as = h.card.v; ui.chooser = false; autoPawn(); }
+    sfx.card(); return;
+  }
+}
+
+// ---- the board ----
+function room() { // the warm room: a soft lamp glow over a linen table
+  const g = ctx.createRadialGradient(W * 0.28, H * 0.18, 40, W * 0.4, H * 0.4, Math.max(W, H) * 0.85);
+  g.addColorStop(0, '#f8e7d2'); g.addColorStop(0.55, '#ecd5bf'); g.addColorStop(1, '#d9bba0');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.save(); ctx.globalAlpha = 0.07; ctx.strokeStyle = '#7a5235'; ctx.lineWidth = 1;
+  for (let x = 0; x < W; x += 6) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (let y = 0; y < H; y += 6) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+  ctx.restore();
+}
+function teaGlass(x, y, s) { // a glass of mint tea with rising steam
+  ctx.save();
+  ctx.fillStyle = 'rgba(80,40,15,0.18)'; ctx.beginPath(); ctx.ellipse(x + s * 0.08, y + s * 0.62, s * 0.5, s * 0.14, 0, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(x - s * 0.36, y - s * 0.5); ctx.lineTo(x + s * 0.36, y - s * 0.5); ctx.lineTo(x + s * 0.28, y + s * 0.55); ctx.lineTo(x - s * 0.28, y + s * 0.55); ctx.closePath();
+  ctx.fillStyle = 'rgba(255,255,255,0.45)'; ctx.fill();
+  ctx.save(); ctx.clip();
+  const tg = ctx.createLinearGradient(0, y - s * 0.2, 0, y + s * 0.55); tg.addColorStop(0, '#d9a441'); tg.addColorStop(1, '#a8661f');
+  ctx.fillStyle = tg; ctx.fillRect(x - s, y - s * 0.22, s * 2, s);
+  ctx.fillStyle = '#5f9e5a'; ctx.beginPath(); ctx.ellipse(x - s * 0.08, y - s * 0.3, s * 0.13, s * 0.07, -0.5, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(x + s * 0.1, y - s * 0.34, s * 0.12, s * 0.06, 0.6, 0, 7); ctx.fill();
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(x - s * 0.36, y - s * 0.5); ctx.lineTo(x - s * 0.28, y + s * 0.55); ctx.lineTo(x + s * 0.28, y + s * 0.55); ctx.lineTo(x + s * 0.36, y - s * 0.5); ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(x - s * 0.22, y - s * 0.4); ctx.lineTo(x - s * 0.17, y + s * 0.35); ctx.stroke();
+  const t = state ? state.t : 0;
+  ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+  for (let i = 0; i < 2; i++) { ctx.beginPath(); for (let k = 0; k <= 12; k++) { const yy = y - s * 0.6 - k * s * 0.06, xx = x - s * 0.1 + i * s * 0.2 + Math.sin(k * 0.6 + t * 2 + i * 2) * s * 0.06; k ? ctx.lineTo(xx, yy) : ctx.moveTo(xx, yy); } ctx.stroke(); }
+  ctx.restore();
+}
+function plant(x, y, s) { // a little potted succulent
+  ctx.save();
+  ctx.fillStyle = 'rgba(80,40,15,0.18)'; ctx.beginPath(); ctx.ellipse(x + s * 0.06, y + s * 0.5, s * 0.42, s * 0.12, 0, 0, 7); ctx.fill();
+  const leaves = [[-0.7, 0.55], [0.7, 0.55], [-0.35, 0.7], [0.35, 0.7], [0, 0.78]];
+  for (const [a, l] of leaves) { ctx.save(); ctx.translate(x, y - s * 0.05); ctx.rotate(a); ctx.fillStyle = a === 0 ? '#7fb37f' : '#6aa36d'; ctx.beginPath(); ctx.ellipse(0, -s * l * 0.5, s * 0.13, s * l * 0.5, 0, 0, 7); ctx.fill(); ctx.restore(); }
+  ctx.fillStyle = '#d9825f'; ctx.beginPath(); ctx.moveTo(x - s * 0.32, y); ctx.lineTo(x + s * 0.32, y); ctx.lineTo(x + s * 0.24, y + s * 0.5); ctx.lineTo(x - s * 0.24, y + s * 0.5); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#c56f4f'; rrect(x - s * 0.36, y - s * 0.06, s * 0.72, s * 0.14, s * 0.05); ctx.fill();
+  ctx.restore();
+}
+function drawBoard(withPawnsInCamp) {
+  shadowed(() => { const g = ctx.createLinearGradient(L.bx, L.by, L.bx + L.BS, L.by + L.BS); g.addColorStop(0, '#f9ecda'); g.addColorStop(1, '#f0dcc3'); ctx.fillStyle = g; rrect(L.bx, L.by, L.BS, L.BS, 28); ctx.fill(); }, 30, 12, 0.18);
+  ctx.save(); rrect(L.bx, L.by, L.BS, L.BS, 28); ctx.clip(); ctx.globalAlpha = 0.06; ctx.strokeStyle = '#8a5a35';
+  for (let i = 0; i < 26; i++) { const yy = L.by + 14 + i * 27; ctx.lineWidth = 1 + (i % 3) * 0.5; ctx.beginPath(); for (let x = L.bx; x <= L.bx + L.BS; x += 10) { const v = yy + Math.sin(x * 0.012 + i) * 3; x === L.bx ? ctx.moveTo(x, v) : ctx.lineTo(x, v); } ctx.stroke(); }
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = 2; rrect(L.bx + 6, L.by + 6, L.BS - 12, L.BS - 12, 23); ctx.stroke();
+  plant(L.bx + 52, L.by + 58, 44); teaGlass(L.bx + L.BS - 50, L.by + L.BS - 62, 40);
+  const g = sp(), hr = g * 0.29;
+  // the lane under the track
+  ctx.strokeStyle = '#efdcc6'; ctx.lineWidth = g * 0.95; ctx.lineJoin = 'round';
+  polyPath(0); ctx.stroke();
+  ctx.strokeStyle = '#e6cfb6'; ctx.lineWidth = 1; polyPath(g * 0.48); ctx.stroke(); polyPath(-g * 0.48); ctx.stroke();
+  const nc = curNC();
+  for (let c = 0; c < nc; c++) {
+    const f = sideFrame(vseat(c)), s0 = trackXY(startOf(c, nc)), hEnd = posXY(HOME + 3, c, 0);
+    // home lane
+    ctx.strokeStyle = tint(COLORS[c], 0.16); ctx.lineWidth = g * 0.95; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(s0.x + f.nx * g * 0.6, s0.y + f.ny * g * 0.6); ctx.lineTo(hEnd.x, hEnd.y); ctx.stroke();
+    // camp
+    const a = posXY(-1, c, 0), b = posXY(-1, c, 3);
+    ctx.strokeStyle = tint(COLORS[c], 0.16); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+  for (let i = 0; i < NHv(); i++) { const p = trackXY(i); hole(p.x, p.y, hr); }
+  for (let c = 0; c < nc; c++) {
+    const s0 = trackXY(startOf(c, nc));
+    ctx.fillStyle = tint(COLORS[c], 0.25); ctx.beginPath(); ctx.arc(s0.x, s0.y, hr + 5, 0, 7); ctx.fill();
+    ring(s0.x, s0.y, hr + 5, COLORS[c], 2.5); hole(s0.x, s0.y, hr);
+    for (let h = 0; h < 4; h++) { const p = posXY(HOME + h, c, 0); hole(p.x, p.y, hr); ring(p.x, p.y, hr + 1.5, tint(COLORS[c], 0.9), 2); }
+    for (let k = 0; k < 4; k++) { const p = posXY(-1, c, k); if (withPawnsInCamp) peg(p.x, p.y, c, g * 0.34); else hole(p.x, p.y, hr * 0.9); }
+  }
+  for (let vs = 0; vs < nc; vs++) { // direction of play
+    const f = sideFrame(vs), m = { x: f.ox + f.tx * f.len * 0.55 + f.nx * g * 1.15, y: f.oy + f.ty * f.len * 0.55 + f.ny * g * 1.15 };
+    arrow(m.x - f.tx * 10, m.y - f.ty * 10, m.x + f.tx * 10, m.y + f.ty * 10, 2.2, '#d4bba3');
+  }
+}
+function drawSeatLabels() {
+  const g = sp(), nc = curNC();
+  for (let c = 0; c < nc; c++) {
+    const f = sideFrame(vseat(c)), seat = seatOf(G, c);
+    const m = { x: f.ox + f.tx * f.len * 0.8 + f.nx * g * 2.3, y: f.oy + f.ty * f.len * 0.8 + f.ny * g * 2.3 };
+    const nm = seatName(G, seat), turn = G.phase === 'play' && G.turn === seat;
+    ctx.font = `700 14px ${FONT}`; const w = ctx.measureText(nm).width + 34;
+    if (turn) { const pu = 0.5 + 0.5 * Math.sin(state.t * 5); ctx.fillStyle = tint(COLORS[c], 0.25 * pu + 0.1); rrect(m.x - w / 2 - 6, m.y - 20, w + 12, 40, 20); ctx.fill(); }
+    shadowed(() => { ctx.fillStyle = turn ? COLORS[c] : '#fff'; rrect(m.x - w / 2, m.y - 14, w, 28, 14); ctx.fill(); }, 10, 3, 0.14);
+    ctx.fillStyle = turn ? '#fff' : COLORS[c]; ctx.beginPath(); ctx.arc(m.x - w / 2 + 14, m.y, 5, 0, 7); ctx.fill();
+    text(nm, m.x + 7, m.y + 1, 14, turn ? (keyOf(c) === 'w' ? UI.ink : '#fff') : UI.ink, 'center', '700');
+    const n = G.hands[seat].length;
+    if (n && seat !== mySeat() && c === seatColors(G, seat)[0]) for (let i = 0; i < n; i++) drawCard(m.x - (n * 11) / 2 + i * 11, m.y + 19, 13, 18, '', { back: true });
+  }
+}
+function drawPawns() {
+  const g = sp(), r = g * 0.38, pulse = 0.5 + 0.5 * Math.sin(state.t * 6);
+  const hide = new Set(); const a = anims[0];
+  for (const an of anims) { hide.add(an.o + ':' + an.k); if (an.w) hide.add(an.w[0] + ':' + an.w[1]); for (const gh of an.ghosts) hide.add(gh.s + ':' + gh.j + ':camp'); }
+  for (const f of flies) hide.add(f.s + ':' + f.j + ':camp');
+  const movable = new Set(); ui.pawnHits = [];
+  if (myTurn() && ui.as) for (const m of currentMoves()) movable.add(m.o + ':' + m.k);
+  for (let c = 0; c < curNC(); c++) for (let k = 0; k < 4; k++) {
+    const key = c + ':' + k; if (hide.has(key)) continue;
+    const pos = G.B.P[c][k]; if (pos < 0 && hide.has(key + ':camp')) continue;
+    const p = posXY(pos, c, k);
+    if (movable.has(key)) {
+      ctx.fillStyle = tint(UI.accent, 0.18 + 0.22 * pulse); ctx.beginPath(); ctx.arc(p.x, p.y, r + 8, 0, 7); ctx.fill();
+      ring(p.x, p.y, r + 8, tint(UI.accent, 0.8), 2);
+      ui.pawnHits.push({ x: p.x, y: p.y, o: c, k });
+    }
+    if (ui.pawn && ui.pawn[0] === c && ui.pawn[1] === k) ring(p.x, p.y, r + 8, UI.accent, 3.5);
+    peg(p.x, p.y, c, pos < 0 ? r * 0.9 : r, { pieu: G.B.pieu[c][k] });
+  }
+  if (a) {
+    for (const gh of a.ghosts) peg(gh.x, gh.y, gh.c, r, {});
+    const e = Math.min(1, a.t / a.dur), seg = e * (a.pts.length - 1), i = Math.min(a.pts.length - 2, Math.floor(seg)), f = seg - i;
+    const P0 = a.pts[i], P1 = a.pts[i + 1] || P0, lift = Math.sin(f * Math.PI) * r * tune.hop;
+    peg(P0.x + (P1.x - P0.x) * f, P0.y + (P1.y - P0.y) * f, a.o, r, { lift });
+    if (a.w) { const Q0 = a.wpts[0], Q1 = a.wpts[1]; peg(Q0.x + (Q1.x - Q0.x) * e, Q0.y + (Q1.y - Q0.y) * e, a.w[0], r, {}); }
+  }
+  for (let j = 1; j < anims.length; j++) { const an = anims[j], P = an.pts[0]; peg(P.x, P.y, an.o, r, {}); }
+  for (const f of flies) { const e = Math.min(1, f.t / f.dur), q = e * e * (3 - 2 * e); peg(f.x0 + (f.x1 - f.x0) * q, f.y0 + (f.y1 - f.y0) * q, f.c, r * 0.9, { lift: Math.sin(e * Math.PI) * r * 3 }); }
+  for (const p of poofs) { ctx.globalAlpha = Math.max(0, p.life * 2); ctx.fillStyle = COLORS[p.c]; ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, 7); ctx.fill(); ctx.globalAlpha = 1; }
+  ui.targets = [];
+  if (myTurn() && ui.as && ui.pawn) {
+    for (const m of currentMoves().filter(m => m.o === ui.pawn[0] && m.k === ui.pawn[1])) {
+      const p = m.t === 'swap' ? posXY(m.to, m.w[0], m.w[1]) : posXY(m.to, m.o, m.k);
+      ctx.fillStyle = tint('#5fae7a', 0.3 + 0.3 * pulse); ctx.beginPath(); ctx.arc(p.x, p.y, r + 6, 0, 7); ctx.fill();
+      ring(p.x, p.y, r + 6, '#3f8a56', 2.5);
+      if (ui.as === '7') { shadowed(() => { ctx.fillStyle = '#e0645a'; ctx.beginPath(); ctx.arc(p.x + r + 4, p.y - r - 4, 9, 0, 7); ctx.fill(); }, 4, 1, 0.2); text(String(m.steps), p.x + r + 4, p.y - r - 3, 11, '#fff', 'center', '900'); }
+      if (m.eat.length) { ctx.strokeStyle = '#e0645a'; ctx.lineWidth = 3.5; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(p.x - 7, p.y - 7); ctx.lineTo(p.x + 7, p.y + 7); ctx.moveTo(p.x + 7, p.y - 7); ctx.lineTo(p.x - 7, p.y + 7); ctx.stroke(); }
+      ui.targets.push({ x: p.x, y: p.y, mv: m });
+    }
+  }
+}
+function drawCenter() {
+  const lp = G && G.lc;
+  if (lp) {
+    const w = 96, h = 136;
+    drawCard(L.cx - w / 2, L.cy - h / 2 - 10, w, h, lp.v);
+    text(seatName(G, lp.seat) + (lp.kind === 'discard' ? ' · ' + (lp.all ? T('threw', lp.all) : T('discarded')) : ''), L.cx, L.cy + h / 2 + 10, 14, UI.sub, 'center', '600');
+    if (lp.v === 'J') text(T('asJ', vLabel(lp.as)), L.cx, L.cy + h / 2 + 30, 13, UI.sub, 'center', '600');
+  } else text('Tac-Tik', L.cx, L.cy, 48, '#ead6bf', 'center', '900');
+  if (G && G.pend) {
+    shadowed(() => { ctx.fillStyle = '#e0645a'; rrect(L.cx - 60, L.cy - 118, 120, 30, 15); ctx.fill(); }, 8, 2, 0.15);
+    text('7 · ' + T('left', G.pend.rem), L.cx, L.cy - 102, 15, '#fff', 'center', '700');
+  }
+}
+
+// ---- panel ----
+const BTN = { primary: [UI.accent, '#fff'], ghost: ['#f3e4d4', UI.ink], danger: ['#c9584c', '#fff'], go: ['#5f9e6e', '#fff'] };
+function button(x, y, w, h, label, fn, opts = {}) {
+  const b = { x, y, w, h, fn, off: !!opts.off };
+  ui.buttons.push(b);
+  const [bg, fg] = opts.colors || BTN[opts.kind || 'primary'];
+  if (b.off) { ctx.fillStyle = '#f3e9df'; rrect(x, y, w, h, h / 2); ctx.fill(); }
+  else shadowed(() => { ctx.fillStyle = bg; rrect(x, y, w, h, Math.min(h / 2, 16)); ctx.fill(); }, 10, 3, opts.kind === 'ghost' ? 0.05 : 0.18);
+  text(label, x + w / 2, y + h / 2 + 1, opts.size || 16, b.off ? '#c4b2a2' : fg, 'center', '800');
+  return b;
+}
+function langSwitch(x, y) {
+  ctx.fillStyle = '#f3e4d4'; rrect(x, y, 96, 32, 16); ctx.fill();
+  ['en', 'fr'].forEach((l, i) => {
+    const bx = x + 3 + i * 45;
+    if (LANG === l) shadowed(() => { ctx.fillStyle = '#fff'; rrect(bx, y + 3, 45, 26, 13); ctx.fill(); }, 6, 1, 0.12);
+    text(l.toUpperCase(), bx + 22.5, y + 17, 13, LANG === l ? UI.ink : UI.sub, 'center', '700');
+    ui.buttons.push({ x: bx, y: y + 3, w: 45, h: 26, fn: () => setLang(l) });
+  });
+}
+function teamBar(x, y, w, t) {
+  const cols = teamColors(curNC(), t), cnt = cols.reduce((n, c) => n + G.B.P[c].filter(p => p >= HOME).length, 0);
+  cols.forEach((c, i) => { ctx.fillStyle = COLORS[c]; ctx.beginPath(); ctx.arc(x + 6 + i * 12, y, 6, 0, 7); ctx.fill(); ctx.strokeStyle = COLDARK[c]; ctx.lineWidth = 1; ctx.stroke(); });
+  const mine = mySeat() >= 0 && teamOfSeat(G, mySeat()) === t;
+  text(teamName(t) + (mine ? ` (${T('you2')})` : ''), x + 32, y, 14, UI.ink, 'left', '600');
+  const bx = x + w - 196;
+  for (let i = 0; i < 8; i++) { const c = cols[i < 4 ? 0 : 1], home = G.B.P[c].filter(p => p >= HOME).length > i % 4; ctx.fillStyle = home ? COLORS[c] : '#eedfcf'; rrect(bx + i * 19, y - 5, 15, 10, 5); ctx.fill(); }
+  text(`${cnt}/8`, x + w, y, 14, UI.sub, 'right', '600');
+}
+function statusText() {
+  const s = mySeat();
+  if (G.phase === 'exchange') {
+    if (s >= 0 && G.gives[s] == null) return [T('give'), `${seatName(G, partnerSeat(G, s))} · ${CNAME[partnerSeat(G, s)]}`];
+    return [T('waitGive'), ''];
+  }
+  if (G.phase !== 'play') return ['', ''];
+  if (G.turn !== s) return [T('turnOf', seatName(G, G.turn)), G.seats[G.turn].kind === 'bot' ? T('thinking') : ''];
+  if (animating()) return ['...', ''];
+  const help = G.ns === 2 ? T('both', seatColors(G, s).map(c => CNAME[c]).join(' + ')) : G.done[s] ? T('helping', CNAME[partnerC(s, G.B.nc)]) : '';
+  if (!playable(G, s).length) return [T('noMove'), tune.discardAll ? T('noMoveAll') : T('noMoveSub')];
+  if (G.pend) return [T('seven', G.pend.rem), T('sevenSub')];
+  if (!ui.card) return [T('yourTurn'), help];
+  if (ui.chooser) return [T('joker'), ''];
+  if (!currentMoves().length) return [T('cant'), T('cantSub')];
+  if (!ui.pawn) return [T('pickPawn'), help];
+  return [T('pickSpot'), T('capture')];
+}
+function turnStrip(x, y, w) { // every seat in playing order, the one to play lit up
+  const n = G.ns, gap = 6, bw = (w - gap * (n - 1)) / n, pulse = 0.5 + 0.5 * Math.sin(state.t * 5);
+  for (let i = 0; i < n; i++) {
+    const s = i, now = G.phase === 'play' && G.turn === s, c = seatColors(G, s)[0], bx = x + i * (bw + gap);
+    const waitingGive = G.phase === 'exchange' && G.gives[s] == null;
+    if (now) shadowed(() => { ctx.fillStyle = COLORS[c]; rrect(bx, y, bw, 40, 14); ctx.fill(); }, 12 + pulse * 8, 3, 0.25);
+    else { ctx.fillStyle = UI.soft; rrect(bx, y, bw, 40, 14); ctx.fill(); }
+    if (s === mySeat()) { ctx.strokeStyle = now ? '#fff' : UI.accent; ctx.lineWidth = 2; rrect(bx + 1, y + 1, bw - 2, 38, 13); ctx.stroke(); }
+    const fg = now ? (keyOf(c) === 'w' ? UI.ink : '#fff') : UI.ink;
+    seatColors(G, s).forEach((cc, j) => { ctx.fillStyle = now ? '#fff' : COLORS[cc]; ctx.beginPath(); ctx.arc(bx + 12 + j * 9, y + 14, 4.5, 0, 7); ctx.fill(); });
+    let nm = seatName(G, s); ctx.font = `800 13px ${FONT}`; while (nm.length > 3 && ctx.measureText(nm).width > bw - 14) nm = nm.slice(0, -2) + '…';
+    text(nm, bx + bw / 2, y + 27, 13, fg, 'center', '800');
+    // cards left as little bars
+    for (let k = 0; k < G.hands[s].length; k++) { ctx.fillStyle = now ? 'rgba(255,255,255,0.85)' : tint(COLORS[c], 0.8); rrect(bx + bw - 10 - k * 6, y + 8, 4, 10, 1.5); ctx.fill(); }
+    if (waitingGive) { ctx.fillStyle = UI.accent; ctx.beginPath(); ctx.arc(bx + bw - 8, y + 32, 3 + pulse, 0, 7); ctx.fill(); }
+    if (now && i < n) { ctx.fillStyle = COLORS[c]; ctx.beginPath(); ctx.moveTo(bx + bw / 2 - 7, y + 40); ctx.lineTo(bx + bw / 2 + 7, y + 40); ctx.lineTo(bx + bw / 2, y + 47); ctx.closePath(); ctx.fill(); }
+  }
+}
+function drawTurnGlow() { // the side(s) of the player to move glow on the board
+  if (!G || G.phase !== 'play') return;
+  const pulse = 0.5 + 0.5 * Math.sin(state.t * 4), g = sp();
+  for (const c of seatColors(G, G.turn)) {
+    const f = sideFrame(vseat(c));
+    ctx.save(); ctx.lineCap = 'round';
+    ctx.strokeStyle = tint(COLORS[c], 0.18 + 0.22 * pulse); ctx.lineWidth = g * 1.6;
+    ctx.beginPath(); ctx.moveTo(f.ox + f.tx * g * 0.6, f.oy + f.ty * g * 0.6); ctx.lineTo(f.ox + f.tx * (f.len - g * 0.6), f.oy + f.ty * (f.len - g * 0.6)); ctx.stroke();
+    ctx.restore();
+  }
+}
+function drawToast() { // a big "your turn" sign over the board
+  if (!(state.toast > 0)) return;
+  const a = Math.min(1, (tune.toastTime - state.toast) / 0.2, state.toast / 0.35);
+  const s = mySeat(), c = s >= 0 ? seatColors(G, s)[0] : 0, msg = state.toastMsg || T('toast');
+  ctx.save(); ctx.globalAlpha = Math.max(0, Math.min(1, a));
+  ctx.font = `900 30px ${FONT}`; const w = ctx.measureText(msg).width + 70, y = L.cy - 175 + (1 - Math.min(1, a)) * 12;
+  shadowed(() => { ctx.fillStyle = COLORS[c]; rrect(L.cx - w / 2, y - 30, w, 60, 30); ctx.fill(); }, 24, 8, 0.3);
+  token(L.cx - w / 2 + 30, y + 2, 18, '#fff');
+  text(msg, L.cx + 14, y + 2, 30, keyOf(c) === 'w' ? UI.ink : '#fff', 'center', '900');
+  ctx.restore();
+}
+function drawPanel() {
+  const { px, py, pw, ph } = L, s = mySeat();
+  panelBox(px, py, pw, ph);
+  let y = py + 34;
+  text('Tac-Tik', px + 24, y, 26, UI.ink, 'left', '800');
+  text(T('round', G.round) + (G.mode === 'online' ? ' · ' + T('room', NET.code) : ''), px + 132, y + 2, 14, UI.sub, 'left', '600');
+  langSwitch(px + pw - 120, y - 16);
+  micButton(px + pw - 172, y - 16, false);
+  y += 44; for (let t = 0; t < nTeams(curNC()); t++) { if (t) y += 28; teamBar(px + 24, y, pw - 48, t); }
+  y += 24; turnStrip(px + 16, y, pw - 32); y += 52;
+  const [a, b] = statusText(), myT = myTurn() || (G.phase === 'exchange' && s >= 0 && G.gives[s] == null);
+  ctx.fillStyle = myT ? tint(UI.accent, 0.1) : UI.soft; rrect(px + 16, y, pw - 32, 66, 16); ctx.fill();
+  if (myT) { ctx.fillStyle = UI.accent; rrect(px + 16, y, 6, 66, 3); ctx.fill(); }
+  text(a, px + pw / 2, y + (b ? 24 : 33), PORTRAIT ? 21 : 18, UI.ink, 'center', '800');
+  if (b) text(b, px + pw / 2, y + 48, PORTRAIT ? 16 : 14, UI.sub, 'center', '600');
+  y += 84;
+  const logN = PORTRAIT ? (H > 1450 ? 4 : 2) : 6, lg = G.log.slice(-logN);
+  lg.forEach((l, i) => text(logText(l), px + 26, y + i * 23, 14, i === lg.length - 1 ? UI.ink : UI.sub, 'left', i === lg.length - 1 ? '600' : '400'));
+  if (netMsg) text(netText(), px + pw / 2, y + logN * 23 + 4, 13, '#c4473c', 'center', '700');
+  // the hand
+  const hand = s >= 0 ? G.hands[s] : [], gap = 10;
+  const cw = Math.min(PORTRAIT ? 125 : 116, (pw - 28 - gap * Math.max(0, hand.length - 1)) / Math.max(1, hand.length)), chh = cw * 1.42;
+  const hy = py + ph - chh - 18;
+  let hx = px + (pw - (hand.length * cw + Math.max(0, hand.length - 1) * gap)) / 2;
+  ui.cardHits = [];
+  const pl = G.phase === 'play' && G.turn === s ? playable(G, s) : [];
+  for (const c of hand) {
+    const sel = (ui.card && ui.card.id === c.id) || ui.giveSel === c.id || (G.pend && G.pend.cid === c.id);
+    const dim = (G.phase === 'play' && G.turn === s && pl.length && !pl.includes(c)) || (G.phase === 'exchange' && G.gives[s] === c.id);
+    const yy = hy - (sel ? 16 : 0);
+    drawCard(hx, yy, cw, chh, c.v, { sel, dim });
+    ui.cardHits.push({ x: hx, y: yy, w: cw, h: chh, card: c });
+    hx += cw + gap;
+  }
+  if (!hand.length && G.phase === 'play') text(T('noCards'), px + pw / 2, hy + chh / 2, 15, UI.sub, 'center', '600');
+  const BH = PORTRAIT ? 58 : 44, by = hy - BH - 16;
+  if (ui.chooser && myTurn()) {
+    const n = VALUES.length, bw = (pw - 32 - (n - 1) * 4) / n;
+    VALUES.forEach((v, i) => button(px + 16 + i * (bw + 4), by - (PORTRAIT ? 62 : 50), bw, PORTRAIT ? 52 : 40, v, () => { ui.as = v; ui.chooser = false; ui.pawn = null; autoPawn(); sfx.card(); }, { off: !seatMoves(G, s, v).length, colors: [CARDCOL(v), '#fff'], size: 15 }));
+  }
+  const giving = G.phase === 'exchange' && s >= 0 && G.gives[s] == null;
+  if (giving) button(px + pw / 2 - 206, by, 196, BH, T('giveBtn'), () => { if (ui.giveSel == null) return; if (G.mode === 'online') onlineGive(ui.giveSel); else { const pb = G.B; giveCard(G, s, ui.giveSel); if (G.phase === 'play') queueAnim(G.last, pb); } sfx.card(); ui.reset(); }, { off: ui.giveSel == null, kind: 'go' });
+  else if (myTurn()) {
+    if (!pl.length && tune.discardAll) button(px + pw / 2 - 206, by, 196, BH, T('allBtn'), () => { const prevB = G.B; if (discardCard(G, s, G.hands[s][0].id)) { queueAnim(G.last, prevB); ui.reset(); afterLocalChange(); } }, { kind: 'danger', size: 15 });
+    else if (!pl.length) button(px + pw / 2 - 206, by, 196, BH, T('discardBtn'), () => { if (!ui.card) return; const prevB = G.B; if (discardCard(G, s, ui.card.id)) { queueAnim(G.last, prevB); ui.reset(); afterLocalChange(); } }, { off: !ui.card, kind: 'danger' });
+    else if (ui.card && !G.pend) button(px + pw / 2 - 206, by, 196, BH, T('changeBtn'), () => ui.reset(), { kind: 'ghost' });
+  }
+  if (giving || myTurn()) button(px + pw / 2 + 10, by, 196, BH, T('helpBtn') + ' · Space', autoMine, { kind: 'ghost' });
+}
+
+// ---- scenes ----
+let scene, state;
+function reset() {
+  seed = Number(params.get('seed')) || CONFIG.seed;
+  state = { t: 0, score: 0, gained: '', botWait: 0 };
+  anims = []; poofs.length = 0; flies.length = 0; passes.length = 0; ui.reset();
+}
+function startLocal() {
+  reset();
+  G = newGame([{ kind: 'human' }, ...fill(menuPlayers - 1, () => ({ kind: 'bot' }))], 'local');
+  view = 0; NET.code = null; NET.unsub.forEach(u => u()); NET.unsub = [];
+  startRound(G); scene = 'play'; sfx.turn();
+}
+function menuBackdrop() { room(); drawBoard(true); text('Tac-Tik', L.cx, L.cy - 24, 64, UI.ink, 'center', '800'); text(T('tagline'), L.cx, L.cy + 26, 17, UI.sub, 'center', '500'); }
+let joinCode = '';
+const scenes = {
+  figures: {
+    update(dt) { state.t += dt; },
+    draw() {
+      room(); panelBox(L.bx, L.by, L.BS, L.BS, 28);
+      const keep = menuNC; menuNC = 6;
+      for (let c = 0; c < 6; c++) {
+        peg(70 + c * 112, 90, c, 26); text(CNAME[c], 70 + c * 112, 140, 13, UI.ink, 'center', '600');
+        peg(70 + c * 112, 210, c, 26, { pieu: true }); text(CNAME[c] + ' · ' + T('pieu'), 70 + c * 112, 260, 13, UI.ink, 'center', '600');
+      }
+      menuNC = keep;
+      [...VALUES, 'J'].forEach((v, i) => { const x = 40 + (i % 7) * 92, y = 300 + Math.floor(i / 7) * 190; drawCard(x, y, 84, 120, v); text(vLabel(v), x + 42, y + 138, 13, UI.sub, 'center', '600'); });
+      drawCard(L.px + 30, 60, 84, 120, '', { back: true }); text(T('back2'), L.px + 72, 198, 13, UI.sub, 'center', '600');
+    },
+  },
+  title: {
+    update(dt) { state.t += dt; if (pressed('Enter') || pressed('Space')) startLocal(); for (const t of taps) handleTap(t); },
+    draw() {
+      menuBackdrop(); ui.buttons = [];
+      const { px, py, pw, ph } = L;
+      panelBox(px, py, pw, ph);
+      let y = py + 46;
+      text(T('welcome'), px + 32, y, 28, UI.ink, 'left', '800');
+      text('v3 · voice', px + 32, py + ph - 18, 11, UI.sub, 'left', '600');
+      langSwitch(px + pw - 128, y - 16);
+      y += 36;
+      text(T('players'), px + 32, y + 22, 15, UI.sub, 'left', '700');
+      [2, 4, 6].forEach((n, i) => {
+        const bw = (pw - 64 - 92 - 16) / 3, bx = px + 32 + 92 + i * (bw + 8), on = menuPlayers === n;
+        if (on) shadowed(() => { ctx.fillStyle = '#fff'; rrect(bx, y, bw, 44, 14); ctx.fill(); }, 8, 2, 0.14);
+        else { ctx.fillStyle = '#f3e4d4'; rrect(bx, y, bw, 44, 14); ctx.fill(); }
+        if (on) { ctx.strokeStyle = UI.accent; ctx.lineWidth = 2; rrect(bx, y, bw, 44, 14); ctx.stroke(); }
+        text(String(n), bx + 22, y + 22, 20, on ? UI.accent : UI.ink, 'center', '900');
+        text(T('p' + n), bx + 40, y + 22, 13, on ? UI.ink : UI.sub, 'left', '700');
+        ui.buttons.push({ x: bx, y, w: bw, h: 44, fn: () => setPlayers(n) });
+      });
+      y += 60;
+      button(px + 32, y, pw - 64, 56, T('local') + ' · Enter', startLocal, { kind: 'primary', size: 18 }); y += 70;
+      const on = onlineOK();
+      button(px + 32, y, pw - 64, 52, T('create'), createRoom, { off: !on, kind: 'ghost', size: 17 }); y += 64;
+      button(px + 32, y, pw - 64, 52, T('join'), () => { joinCode = ''; scene = 'join'; netMsg = null; }, { off: !on, kind: 'ghost', size: 17 }); y += 66;
+      if (!on) text(ONLINE.checked ? (window.claude ? T('onlineOnly') : T('needNet')) : T('checking'), px + pw / 2, y, 13, UI.sub, 'center', '500');
+      else if (netMsg) text(netText(), px + pw / 2, y, 13, '#c4473c', 'center', '700');
+      y += 30;
+      ctx.fillStyle = UI.line; ctx.fillRect(px + 32, y, pw - 64, 1); y += 28;
+      ['r1', 'r2', 'r3', 'r4', 'r5', 'r6'].forEach((k, i) => text(T(k), px + 32, y + i * 25, 14, UI.ink, 'left', '500'));
+      y += 6 * 25 + 8;
+      ['k1', 'k2', 'k3'].forEach((k, i) => text(T(k), px + 32, y + i * 23, 13, UI.sub, 'left', '500'));
+    },
+  },
+  join: {
+    update(dt) {
+      state.t += dt;
+      for (const k of '0123456789') if (pressed('Digit' + k) && joinCode.length < 4) joinCode += k;
+      if (pressed('Backspace')) joinCode = joinCode.slice(0, -1);
+      if (pressed('Enter') && joinCode.length === 4) joinRoom(joinCode);
+      if (pressed('Escape')) scene = 'title';
+      for (const t of taps) handleTap(t);
+    },
+    draw() {
+      menuBackdrop(); ui.buttons = [];
+      const { px, py, pw } = L;
+      panelBox(px, py, pw, L.ph);
+      text(T('enterCode'), px + pw / 2, py + 52, 22, UI.ink, 'center', '800');
+      for (let i = 0; i < 4; i++) { ctx.fillStyle = UI.soft; rrect(px + pw / 2 - 130 + i * 66, py + 90, 56, 70, 14); ctx.fill(); if (i === joinCode.length) { ctx.strokeStyle = UI.accent; ctx.lineWidth = 2; ctx.stroke(); } text(joinCode[i] || '', px + pw / 2 - 102 + i * 66, py + 126, 36, UI.ink, 'center', '800'); }
+      ['1', '2', '3', '4', '5', '6', '7', '8', '9', '<', '0', 'OK'].forEach((k, i) => {
+        const bx = px + pw / 2 - 150 + (i % 3) * 104, by = py + 185 + Math.floor(i / 3) * 70;
+        button(bx, by, 92, 58, k === '<' ? T('del') : k, () => {
+          if (k === '<') joinCode = joinCode.slice(0, -1);
+          else if (k === 'OK') { if (joinCode.length === 4) joinRoom(joinCode); }
+          else if (joinCode.length < 4) joinCode += k;
+        }, { kind: k === 'OK' ? 'primary' : 'ghost', size: k === '<' ? 15 : 22, off: k === 'OK' && joinCode.length < 4 });
+      });
+      button(px + pw / 2 - 80, py + 480, 160, 44, T('back'), () => { scene = 'title'; netMsg = null; }, { kind: 'ghost' });
+      if (netMsg) text(netText(), px + pw / 2, py + 548, 14, '#c4473c', 'center', '700');
+    },
+  },
+  lobby: {
+    update(dt) { state.t += dt; for (const t of taps) handleTap(t); if (pressed('Enter')) hostStart(); },
+    draw() {
+      menuBackdrop(); ui.buttons = [];
+      const { px, py, pw } = L;
+      panelBox(px, py, pw, L.ph);
+      text(T('roomTitle'), px + pw / 2, py + 40, 15, UI.sub, 'center', '600');
+      text(NET.code || '', px + pw / 2, py + 92, 64, UI.ink, 'center', '800');
+      text(T('shareCode'), px + pw / 2, py + 145, 13, UI.sub, 'center', '500');
+      const rh = Math.min(62, 252 / G.ns);
+      for (let s = 0; s < G.ns; s++) {
+        const y = py + 180 + s * rh, st = G.seats[s];
+        ctx.fillStyle = UI.soft; rrect(px + 24, y, pw - 48, rh - 10, 14); ctx.fill();
+        seatColors(G, s).forEach((c, i) => peg(px + 50 + i * 18, y + (rh - 10) / 2, c, 11));
+        const nm = st.kind === 'human' ? (nameOf(st.uid) || T('player', CNAME[s])) + (st.uid === G.host ? T('host') : '') : T('empty');
+        text(nm, px + 92, y + (rh - 10) / 2, 15, st.kind === 'human' ? UI.ink : UI.sub, 'left', '600');
+        text(T('team', 'ABC'[teamOfSeat(G, s)]), px + pw - 40, y + (rh - 10) / 2, 13, COLDARK[s], 'right', '700');
+      }
+      micButton(px + pw - 68, py + 20);
+      if (amHost()) button(px + pw / 2 - 140, py + 440, 280, 54, T('start') + ' · Enter', hostStart, { kind: 'go', size: 17 });
+      else text(T('waitHost'), px + pw / 2, py + 467, 16, UI.ink, 'center', '600');
+      button(px + pw / 2 - 80, py + 515, 160, 42, T('leave'), leaveOnline, { kind: 'ghost' });
+      if (netMsg) text(netText(), px + pw / 2, py + 590, 13, '#c4473c', 'center', '700');
+    },
+  },
+  play: {
+    update(dt) {
+      state.t += dt;
+      updateAnims(dt);
+      if (pressed('Space') || pressed('KeyH')) autoMine();
+      if (pressed('Escape')) ui.reset();
+      const me = mySeat(), tk = G.phase + ':' + G.turn + ':' + G.round;
+      if (state.toast > 0) state.toast = (G.phase === 'play' && G.turn === me) || (G.phase === 'exchange' && me >= 0 && G.gives[me] == null) ? state.toast - dt : 0; // the sign goes once the turn has passed
+      if (tk !== state.turnKey && !animating()) {
+        state.turnKey = tk;
+        if (G.phase === 'play' && G.turn === me) { state.toast = tune.toastTime; state.toastMsg = T('toast'); sfx.turn(); }
+        else if (G.phase === 'exchange' && me >= 0 && G.gives[me] == null) { state.toast = tune.toastTime; state.toastMsg = T('toastGive'); sfx.turn(); }
+      }
+      for (const t of taps) playTap(t);
+      if (G.phase === 'over') { if (!animating()) toResults(); return; }
+      const who = G.phase === 'exchange' ? -1 : G.turn;
+      const botTurn = who >= 0 && G.seats[who].kind === 'bot';
+      const iRun = G.mode === 'local' || amHost() || (state.t - NET.lastChange > tune.takeoverWait && NET.seat === G.seats.findIndex(x => x.kind === 'human' && x.uid));
+      if (botTurn && iRun && !animating()) {
+        state.botWait += dt;
+        if (state.botWait >= tune.botDelay) {
+          state.botWait = 0; const prevB = G.B; botAct(G, who); queueAnim(G.last, prevB); afterLocalChange();
+          if (G.mode === 'online') NET.lastChange = state.t;
+        }
+      } else state.botWait = 0;
+    },
+    draw() { room(); ui.buttons = []; drawBoard(false); drawTurnGlow(); drawCenter(); drawSeatLabels(); drawPawns(); drawPanel(); drawPasses(); drawToast(); },
+  },
+  results: {
+    update(dt) { state.t += dt; updateAnims(dt); for (const t of taps) handleTap(t); if (pressed('Enter')) again(); },
+    draw() {
+      scenes.play.draw(); ui.buttons = [];
+      ctx.fillStyle = 'rgba(60,35,20,0.4)'; ctx.fillRect(0, 0, W, H);
+      const s = mySeat(), won = s >= 0 && G.winner === teamOfSeat(G, s);
+      panelBox(W / 2 - 270, H / 2 - 160, 540, 320, 28);
+      text(won ? T('won') : T('lost'), W / 2, H / 2 - 96, 46, won ? '#5f9e6e' : '#e0645a', 'center', '800');
+      text(T('resSub', teamName(G.winner)), W / 2, H / 2 - 40, 17, UI.ink, 'center', '600');
+      const wc = teamColors(curNC(), G.winner); for (let i = 0; i < 8; i++) peg(W / 2 - 112 + i * 32, H / 2 + 10, wc[i < 4 ? 0 : 1], 12);
+      text(T('rounds', G.round), W / 2, H / 2 + 46, 14, UI.sub, 'center', '500');
+      if (G.mode === 'local' || amHost()) button(W / 2 - 130, H / 2 + 78, 260, 50, T('again') + ' · Enter', again, { kind: 'primary', size: 17 });
+      else text(T('hostAgain'), W / 2, H / 2 + 103, 15, UI.sub, 'center', '600');
+    },
+  },
+};
+function again() {
+  if (G.mode === 'local') { startLocal(); return; }
+  if (!amHost()) return;
+  const seats = G.seats; seed = (Date.now() & 0x7fffffff);
+  const n = G.n; G = newGame(seats, 'online'); G.host = ONLINE.uid; G.code = NET.code; G.n = n + 1;
+  startRound(G); push(); scene = 'play'; ui.reset(); anims = [];
+}
+function leaveOnline() { p2pReset(); NET.unsub.forEach(u => u()); NET.unsub = []; NET.code = null; G = null; scene = 'title'; netMsg = null; }
+
+// ---- Loop -------------------------------------------------------------------------------
+function step() {
+  if (pressed('KeyM')) { setMuted(!muted); hit.delete('KeyM'); }
+  scenes[scene].update(STEP); hit.clear(); taps = [];
+}
+let last, acc = 0, ALPHA = 1;
+function tick() {
+  const now = clock.now();
+  acc += Math.min(now - last, 0.25); last = now;
+  while (acc >= STEP) { step(); acc -= STEP; }
+  ALPHA = acc / STEP;
+  drawFrame();
+}
+function drawFrame() {
+  if (!G && (scene === 'play' || scene === 'results')) startLocal();
+  scenes[scene].draw();
+  if (muted) text(T('soundOff'), W - 50, H - 16, 12, UI.sub);
+}
+function frame() { tick(); requestAnimationFrame(frame); }
+function timer() { if (document.visibilityState === 'visible' && clock.now() - last > 0.1) tick(); }
+
+window.game = {
+  get scene() { return scene; },
+  get state() { return Object.assign(state, { G }); },
+  press(code) { hit.add(code); },
+  hold(code, on) { on ? down.add(code) : down.delete(code); },
+  get events() { return events; },
+  step(n = 1, draw = true, alpha = 1) {
+    for (let i = 0; i < n; i++) step();
+    if (draw) { ALPHA = alpha; drawFrame(); }
+  },
+};
+
+addEventListener('resize', fit); fit();
+reset();
+scene = params.get('scene') || 'title';
+if (scene === 'play') startLocal();
+last = clock.now();
+if (params.get('manual') === '1') drawFrame();
+else { requestAnimationFrame(frame); setInterval(timer, 50); }
+</script>
+</body>
+</html>

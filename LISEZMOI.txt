@@ -1,0 +1,31 @@
+TAC-TIK — jouer sur votre PC
+============================
+
+1. Dézippez le dossier où vous voulez.
+2. Double-cliquez sur index.html : le jeu s'ouvre dans Chrome.
+3. Gardez index.html et config.js dans le même dossier.
+
+Jouer contre l'ordi : marche même sans internet (2, 4 ou 6 joueurs, français ou anglais).
+
+Jouer en ligne avec des amis ET se parler (internet obligatoire)
+-----------------------------------------------------------------
+Chaque joueur ouvre le jeu sur son PC (le même dossier, envoyé par WhatsApp ou clé USB).
+1. L'hôte choisit 2, 4 ou 6 joueurs, puis "Créer une partie en ligne" : un code à 4 chiffres s'affiche.
+2. Les amis cliquent "Rejoindre avec un code" et tapent ce code.
+3. Chrome demande l'accès au micro : cliquez "Autoriser".
+4. Le bouton micro (en haut à droite) ouvre ou coupe votre micro. Vert = tout le monde vous entend.
+5. L'hôte clique "Lancer la partie". Les places vides sont jouées par des bots.
+
+Bon à savoir :
+- Le micro démarre coupé : appuyez sur le bouton micro pour parler.
+- Mettez un casque ou des écouteurs pour éviter l'écho.
+- L'hôte doit garder le jeu ouvert jusqu'à la fin : c'est son PC qui fait tourner la partie.
+- Le jeu relie les PC directement (PeerJS, gratuit). Sur certains réseaux (wifi d'entreprise,
+  4G de certains opérateurs) la connexion peut échouer : essayez un autre réseau.
+
+Régler le jeu : ouvrez config.js avec le Bloc-notes et changez les "value" :
+nombre de cartes (handSize), vitesse des bots (botDelay), saut des pions (hop),
+tout jeter quand on ne peut pas jouer (discardAll : 1 = oui, 0 = une seule carte)...
+Enregistrez, puis rechargez la page.
+
+Touches : Espace = l'ordi joue votre tour · M = sons du jeu on/off.
