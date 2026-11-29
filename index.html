@@ -357,10 +357,12 @@ function finishCard(G, s, card, as, steps, partOfSeven) {
   logp(G, describe(G, s, as, steps));
   afterPlay(G, s);
 }
+// no pawn of mine out on the track (all still in the camp or already home)
+const noneOnBoard = (G, s) => ctrlColors(G, s).every(c => G.B.P[c].every(p => !onBoard(p)));
 function discardCard(G, s, cid) {
   const card = G.hands[s].find(c => c.id === cid); if (!card) return false;
   if (playable(G, s).length) return false;
-  if (tune.discardAll) { // house rule asked for: no move = the whole hand goes
+  if (tune.discardAll && noneOnBoard(G, s)) { // house rule asked for: no move and no pawn on the track = the whole hand goes
     const n = G.hands[s].length;
     G.discard.push(...G.hands[s]); G.hands[s] = [];
     G.n++; G.last = { n: G.n, kind: 'discard', seat: s, v: card.v, steps: [] };
@@ -1314,7 +1316,7 @@ function statusText() {
   if (G.turn !== s) return [T('turnOf', seatName(G, G.turn)), G.seats[G.turn].kind === 'bot' ? T('thinking') : ''];
   if (animating()) return ['...', ''];
   const help = G.ns === 2 ? T('both', seatColors(G, s).map(c => CNAME[c]).join(' + ')) : G.done[s] ? T('helping', CNAME[partnerC(s, G.B.nc)]) : '';
-  if (!playable(G, s).length) return [T('noMove'), tune.discardAll ? T('noMoveAll') : T('noMoveSub')];
+  if (!playable(G, s).length) return [T('noMove'), tune.discardAll && noneOnBoard(G, s) ? T('noMoveAll') : T('noMoveSub')];
   if (G.pend) return [T('seven', G.pend.rem), T('sevenSub')];
   if (!ui.card) return [T('yourTurn'), help];
   if (ui.chooser) return [T('joker'), ''];
@@ -1405,7 +1407,7 @@ function drawPanel() {
   const giving = G.phase === 'exchange' && s >= 0 && G.gives[s] == null;
   if (giving) button(px + pw / 2 - 206, by, 196, BH, T('giveBtn'), () => { if (ui.giveSel == null) return; if (G.mode === 'online') onlineGive(ui.giveSel); else { const pb = G.B; giveCard(G, s, ui.giveSel); if (G.phase === 'play') queueAnim(G.last, pb); } sfx.card(); ui.reset(); }, { off: ui.giveSel == null, kind: 'go' });
   else if (myTurn()) {
-    if (!pl.length && tune.discardAll) button(px + pw / 2 - 206, by, 196, BH, T('allBtn'), () => { const prevB = G.B; if (discardCard(G, s, G.hands[s][0].id)) { queueAnim(G.last, prevB); ui.reset(); afterLocalChange(); } }, { kind: 'danger', size: 15 });
+    if (!pl.length && tune.discardAll && noneOnBoard(G, s)) button(px + pw / 2 - 206, by, 196, BH, T('allBtn'), () => { const prevB = G.B; if (discardCard(G, s, G.hands[s][0].id)) { queueAnim(G.last, prevB); ui.reset(); afterLocalChange(); } }, { kind: 'danger', size: 15 });
     else if (!pl.length) button(px + pw / 2 - 206, by, 196, BH, T('discardBtn'), () => { if (!ui.card) return; const prevB = G.B; if (discardCard(G, s, ui.card.id)) { queueAnim(G.last, prevB); ui.reset(); afterLocalChange(); } }, { off: !ui.card, kind: 'danger' });
     else if (ui.card && !G.pend) button(px + pw / 2 - 206, by, 196, BH, T('changeBtn'), () => ui.reset(), { kind: 'ghost' });
   }
@@ -1450,7 +1452,7 @@ const scenes = {
       panelBox(px, py, pw, ph);
       let y = py + 46;
       text(T('welcome'), px + 32, y, 28, UI.ink, 'left', '800');
-      text('v3 · voice', px + 32, py + ph - 18, 11, UI.sub, 'left', '600');
+      text('v4 · voice', px + 32, py + ph - 18, 11, UI.sub, 'left', '600');
       langSwitch(px + pw - 128, y - 16);
       y += 36;
       text(T('players'), px + 32, y + 22, 15, UI.sub, 'left', '700');

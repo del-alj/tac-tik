@@ -12,7 +12,7 @@ window.CONFIG = {
   handSize: { value: 5, min: 3, max: 6, step: 1 },          // cards dealt to each player per round with 4 or 6 players (asked for: 5; rulebook: 4)
   handSize2: { value: 6, min: 4, max: 8, step: 1 },         // cards per round with 2 players (rulebook: 6, no exchange)
   holesPerSeat6: { value: 14, min: 10, max: 18, step: 1 },  // track holes per colour on the 6-player hexagon board (guessed)
-  discardAll: { value: 1, min: 0, max: 1, step: 1 },        // 1: no move = throw the whole hand (asked for) · 0: throw one card (rulebook)
+  discardAll: { value: 1, min: 0, max: 1, step: 1 },        // 1: no move and no pawn on the track = throw the whole hand, else one card (asked for) · 0: always one card (rulebook)
   // Bots
   botDelay: { value: 0.9, min: 0.1, max: 3, step: 0.1 },    // seconds a bot "thinks" before playing
   botNoise: { value: 6, min: 0, max: 40, step: 1 },         // random points added to each bot option: higher = more human mistakes
