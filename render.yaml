@@ -1,0 +1,10 @@
+# Render blueprint: the Tac-Tik game server (WebSocket, wss:// given by Render).
+services:
+  - type: web
+    name: tac-tik
+    runtime: node
+    plan: free
+    rootDir: server
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /

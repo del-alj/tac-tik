@@ -870,6 +870,11 @@ function srvMessage(m) {
 // probe once at start: is a Tac-Tik server reachable? (then online uses it)
 function srvProbe() {
   if (SRV.tried || window.claude) return; SRV.tried = true;
+  if (window.SERVER_URL) { // an online server is set: always use it, and wake it up (free hosts sleep)
+    SRV.ok = true;
+    try { fetch(window.SERVER_URL.replace(/^ws/, 'http'), { mode: 'no-cors' }).catch(() => {}); } catch (e) {}
+    return;
+  }
   let w; try { w = new WebSocket(srvUrl()); } catch (e) { return; }
   const done = setTimeout(() => { try { w.close(); } catch (e) {} }, 3000);
   w.onopen = () => { SRV.ok = true; clearTimeout(done); w.close(); };

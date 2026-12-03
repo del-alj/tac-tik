@@ -1,0 +1,16 @@
+{
+  "name": "tac-tik-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "server.mjs",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "sync": "node sync-engine.mjs",
+    "prestart": "node sync-engine.mjs",
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

@@ -48,3 +48,11 @@ E. JOUER AVEC LES JOUEURS DE L'APP (serveur Tac-Tik)
 Sur PC : double-cliquez index.html (contre l'ordi), ou ouvrez l'adresse Netlify (tout marche).
 Régler le jeu : config.js (Bloc-notes), changez les "value", enregistrez, rechargez.
 Touches PC : Espace = l'ordi joue votre tour · M = sons du jeu.
+
+F. METTRE LE SERVEUR EN LIGNE (Render, gratuit)
+  1. Poussez ce dossier sur GitHub (il contient server/ et render.yaml).
+  2. Sur render.com : New + > Blueprint > choisissez le repo tac-tik > Apply.
+  3. Render donne une adresse, par ex. https://tac-tik.onrender.com
+  4. Mettez-la en wss:// dans config.js :  window.SERVER_URL = 'wss://tac-tik.onrender.com';
+     et dans l'app (tac-tik-rn/src/config.js) :  export const SERVER_URL = 'wss://tac-tik.onrender.com';
+  5. Le serveur gratuit s'endort après 15 min sans joueur : la première connexion peut prendre ~1 min.
