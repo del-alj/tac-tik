@@ -791,7 +791,7 @@ function setupCall(call) {
   call.on('close', end); call.on('error', end);
 }
 function micButton(x, y, label = true) { // a drawn microphone: lit when on, struck through when off
-  if (!P2P.on) return;
+  if (!P2P.on && !SRV.on) return;
   const on = P2P.micOn, w = 44, h = 32;
   shadowed(() => { ctx.fillStyle = on ? '#5f9e6e' : '#f3e4d4'; rrect(x, y, w, h, 16); ctx.fill(); }, 6, 1, 0.12);
   const cx = x + w / 2, cy = y + h / 2, col = on ? '#fff' : UI.ink;
@@ -840,6 +840,7 @@ function srvConnect(first) {
     SRV.ok = true;
     w.send(JSON.stringify({ t: 'hello', uid: srvUid(), name: SRV.name || '' }));
     const q = SRV.queue; SRV.queue = []; for (const m of q) w.send(JSON.stringify(m));
+    if (P2P.peer && P2P.peer.id && P2P.peer.open) w.send(JSON.stringify({ t: 'voice', id: P2P.peer.id })); // back after a drop
   };
   w.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch (err) { return; } srvMessage(m); };
   w.onclose = () => {
@@ -861,6 +862,11 @@ function srvMessage(m) {
     else if (G.phase === 'over') { if (scene !== 'results') { scene = 'results'; sfx.win(); } }
     else if (scene !== 'play') { scene = 'play'; ui.reset(); }
     if (ui.card && !(G.hands[m.seat] || []).some(c => c.id === ui.card.id)) ui.reset();
+    if (!P2P.peer) srvVoice();
+  } else if (m.t === 'voice') { // who in the room has a voice line: call them, hang up on those who left
+    P2P.roster = m.ids || [];
+    for (const k in P2P.calls) if (!P2P.roster.includes(k)) try { P2P.calls[k].close(); } catch (e) {}
+    callPeers();
   } else if (m.t === 'error') {
     if (m.k !== 'illegal') netMsg = [m.k];
   } else if (m.t === 'left') {
@@ -883,7 +889,19 @@ function srvProbe() {
 setTimeout(srvProbe, 50);
 function srvCreate() { SRV.name = srvName(); SRV.stay = true; netMsg = ['creating']; srvConnect({ t: 'create', players: menuPlayers }); srvSend({ t: 'name', name: SRV.name }); }
 function srvJoin(code) { SRV.name = srvName(); SRV.stay = true; netMsg = ['joining']; srvConnect({ t: 'join', code }); srvSend({ t: 'name', name: SRV.name }); }
-function srvLeave() { SRV.stay = false; srvSend({ t: 'leave' }); SRV.on = false; SRV.code = null; }
+function srvLeave() { SRV.stay = false; srvSend({ t: 'leave' }); SRV.on = false; SRV.code = null; p2pReset(); }
+// voice in server rooms: each browser opens a PeerJS line and tells the server its id;
+// the server shares the room's ids, then the browsers call each other directly
+function srvVoice() {
+  if (P2P.peer || typeof Peer === 'undefined') return;
+  const peer = new Peer();
+  P2P.peer = peer;
+  peer.on('open', id => srvSend({ t: 'voice', id }));
+  peer.on('call', answerCall);
+  peer.on('disconnected', () => { try { peer.reconnect(); } catch (e) {} });
+  peer.on('error', () => {});
+  startMic(false);
+}
 
 // =====================================================================================
 // LANGUAGE (English / Français), chosen on the title screen or the panel's switch
@@ -1550,7 +1568,7 @@ const scenes = {
       panelBox(px, py, pw, ph);
       let y = py + 46;
       text(T('welcome'), px + 32, y, 28, UI.ink, 'left', '800');
-      text(window.TACTIK_NATIVE ? 'v7 · app' : SRV.ok ? 'v7 · serveur' : 'v7 · web', px + 32, py + ph - 18, 11, UI.sub, 'left', '600');
+      text(window.TACTIK_NATIVE ? 'v8 · app' : SRV.ok ? 'v8 · serveur' : 'v8 · web', px + 32, py + ph - 18, 11, UI.sub, 'left', '600');
       if (!window.TACTIK_NATIVE && !standalone() && /^https?:$/.test(location.protocol) && !window.claude && (installPrompt || isIOS)) {
         button(px + pw - 212, py + ph - 52, 180, 38, T('install'), installTap, { kind: 'go', size: 14 });
         if (state.iosHelp) text(T('iosHelp'), px + pw / 2, py + ph - 70, 13, UI.ink, 'center', '700');

@@ -40,6 +40,13 @@ function broadcast(room) {
   }
   schedule(room);
 }
+// ---- voice: the server only tells each room who has a voice line open (PeerJS ids);
+// the browsers then call each other directly, the sound never goes through the server
+function voiceRoster(code) {
+  if (!code) return;
+  const ids = [...conns].filter(c => c.code === code && c.peer && c.ws.readyState === 1).map(c => c.peer);
+  for (const c of conns) if (c.code === code) send(c, { t: 'voice', ids });
+}
 
 // ---- bots, players who left, and players who wait too long
 function moveTime(G) { // how long the last move's animation takes on the phones
@@ -69,8 +76,9 @@ function schedule(room) {
 // ---- rooms
 function newCode() { let c; do { c = String(1000 + Math.floor(Math.random() * 9000)); } while (rooms.has(c)); return c; }
 function leaveRoom(c) {
-  const room = rooms.get(c.code);
+  const room = rooms.get(c.code), was = c.code;
   c.code = null;
+  voiceRoster(was);
   if (!room) return;
   const s = seatOfUid(room, c.uid);
   if (room.G.phase === 'lobby' && s >= 0) {
@@ -167,6 +175,7 @@ const handlers = {
     E.startRound(room.G);
     broadcast(room);
   },
+  voice(c, m) { c.peer = clean(m.id, 64) || null; voiceRoster(c.code); },
   leave(c) { if (c.code) leaveRoom(c); send(c, { t: 'left' }); },
 };
 
@@ -188,6 +197,7 @@ wss.on('connection', ws => {
   });
   ws.on('close', () => {
     conns.delete(c);
+    if (c.peer) voiceRoster(c.code);
     const room = c.code && rooms.get(c.code);
     if (room) { if (room.G.phase === 'lobby') leaveRoom(c); else broadcast(room); } // a bot covers them until they return
   });

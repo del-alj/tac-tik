@@ -1,6 +1,6 @@
 // Tac-Tik offline helper: keeps the game's files on the phone so it opens without internet.
 // Bump VERSION whenever index.html or config.js change, so phones pick up the new game.
-const VERSION = 'tactik-v7';
+const VERSION = 'tactik-v8';
 const FILES = ['./', './index.html', './config.js', './manifest.json',
   './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png', './icons/apple-touch-icon.png'];
 
