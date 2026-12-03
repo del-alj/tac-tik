@@ -1,31 +1,50 @@
-TAC-TIK — jouer sur votre PC
-============================
+TAC-TIK — l'app pour téléphone (Android et iPhone) et PC
+=========================================================
 
-1. Dézippez le dossier où vous voulez.
-2. Double-cliquez sur index.html : le jeu s'ouvre dans Chrome.
-3. Gardez index.html et config.js dans le même dossier.
+A. METTRE L'APP EN LIGNE (une seule fois, gratuit, ~5 minutes)
+   Un téléphone ne peut pas ouvrir un fichier comme un PC : il faut une adresse web.
+   1. Sur votre PC, dézippez ce dossier.
+   2. Allez sur  https://app.netlify.com/drop  et créez un compte gratuit (e-mail ou Google).
+   3. Glissez le dossier "tac-tik" entier dans la page.
+   4. Netlify vous donne une adresse du type  https://xxxx.netlify.app  : c'est votre jeu.
+      (Dans "Site configuration" vous pouvez changer xxxx en un nom à vous, ex. tactik-douae.)
 
-Jouer contre l'ordi : marche même sans internet (2, 4 ou 6 joueurs, français ou anglais).
+B. INSTALLER L'APP SUR LE TÉLÉPHONE
+   Android (Chrome) : ouvrez l'adresse, touchez "Installer l'app" en bas de l'écran
+                      (ou menu ⋮ > "Installer l'application").
+   iPhone (Safari)  : ouvrez l'adresse, touchez Partager (carré avec flèche),
+                      puis "Sur l'écran d'accueil".
+   L'icône Tac-Tik apparaît comme une vraie app, en plein écran.
+   Envoyez l'adresse à vos amis : ils installent l'app de la même façon.
 
-Jouer en ligne avec des amis ET se parler (internet obligatoire)
------------------------------------------------------------------
-Chaque joueur ouvre le jeu sur son PC (le même dossier, envoyé par WhatsApp ou clé USB).
-1. L'hôte choisit 2, 4 ou 6 joueurs, puis "Créer une partie en ligne" : un code à 4 chiffres s'affiche.
-2. Les amis cliquent "Rejoindre avec un code" et tapent ce code.
-3. Chrome demande l'accès au micro : cliquez "Autoriser".
-4. Le bouton micro (en haut à droite) ouvre ou coupe votre micro. Vert = tout le monde vous entend.
-5. L'hôte clique "Lancer la partie". Les places vides sont jouées par des bots.
+C. JOUER
+   - Contre l'ordi : marche même sans internet une fois l'app ouverte une fois.
+   - En ligne + voix (internet obligatoire) :
+     1. L'hôte choisit 2, 4 ou 6 joueurs, puis "Créer une partie en ligne" : un code s'affiche.
+     2. Les amis touchent "Rejoindre avec un code" et tapent le code.
+     3. Autorisez le micro quand le téléphone le demande.
+     4. Le bouton micro (en haut à droite) ouvre/coupe votre micro. Vert = tout le monde vous entend.
+     5. L'hôte lance la partie ; les places vides sont jouées par des bots.
+   - Mettez des écouteurs pour éviter l'écho. L'hôte garde l'app ouverte jusqu'à la fin.
+   - Sur certains réseaux (wifi d'entreprise, certaines 4G) la connexion peut échouer : changez de réseau.
 
-Bon à savoir :
-- Le micro démarre coupé : appuyez sur le bouton micro pour parler.
-- Mettez un casque ou des écouteurs pour éviter l'écho.
-- L'hôte doit garder le jeu ouvert jusqu'à la fin : c'est son PC qui fait tourner la partie.
-- Le jeu relie les PC directement (PeerJS, gratuit). Sur certains réseaux (wifi d'entreprise,
-  4G de certains opérateurs) la connexion peut échouer : essayez un autre réseau.
+D. METTRE À JOUR LE JEU
+   Glissez le nouveau dossier sur la page de votre site Netlify (onglet "Deploys").
+   Les téléphones prennent la nouvelle version à la prochaine ouverture avec internet.
 
-Régler le jeu : ouvrez config.js avec le Bloc-notes et changez les "value" :
-nombre de cartes (handSize), vitesse des bots (botDelay), saut des pions (hop),
-tout jeter quand on ne peut pas jouer (discardAll : 1 = oui, 0 = une seule carte)...
-Enregistrez, puis rechargez la page.
+E. JOUER AVEC LES JOUEURS DE L'APP (serveur Tac-Tik)
+   Le site et l'app peuvent jouer dans la même partie, grâce au serveur Tac-Tik
+   (dossier server/ de l'app tac-tik-rn).
+   - Pour essayer chez vous : lancez le serveur sur le Mac (dans tac-tik-rn : npm run server),
+     puis ouvrez index.html sur ce Mac. En bas de l'accueil s'affiche « v7 · serveur ».
+     Créez une partie : le code marche aussi dans l'app (Rejoindre).
+   - Sur internet (GitHub Pages est en https) : le serveur doit être en ligne avec une adresse
+     wss://… (Render, Railway ou un VPS avec HTTPS). Écrivez cette adresse dans config.js :
+       window.SERVER_URL = 'wss://votre-serveur...';
+     (même adresse que SERVER_URL dans src/config.js de l'app)
+   - Pour tester un autre serveur sans changer config.js : ajoutez ?server=adresse à l'adresse du site.
+   Sans serveur, le site garde l'ancien mode en ligne (lien direct entre navigateurs).
 
-Touches : Espace = l'ordi joue votre tour · M = sons du jeu on/off.
+Sur PC : double-cliquez index.html (contre l'ordi), ou ouvrez l'adresse Netlify (tout marche).
+Régler le jeu : config.js (Bloc-notes), changez les "value", enregistrez, rechargez.
+Touches PC : Espace = l'ordi joue votre tour · M = sons du jeu.

@@ -5,11 +5,20 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#e07a5f">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Tac-Tik">
 <title>Tac-Tik Online</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;500;600;700;800;900&display=swap">
 <style>
-  html, body { margin: 0; height: 100%; background: #ecd9c6; overflow: hidden; touch-action: none; }
+  html, body { margin: 0; height: 100%; background: #ecd9c6; overflow: hidden; touch-action: none; overscroll-behavior: none; }
+  body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); box-sizing: border-box; }
   body { font-variant-numeric: tabular-nums; -webkit-user-select: none; user-select: none; }
   canvas { display: block; margin: 0 auto; }
 </style>
@@ -46,11 +55,12 @@ const ctx = canvas.getContext('2d');
 function fit() {
   PORTRAIT = innerHeight > innerWidth * 1.05;
   W = PORTRAIT ? 720 : 1280; H = PORTRAIT ? Math.max(1280, Math.min(1700, Math.round(720 * innerHeight / innerWidth))) : 720; // a phone fills its whole screen
-  const k = Math.min(innerWidth / W, innerHeight / H);
+  const cs = getComputedStyle(document.body), padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0), padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+  const k = Math.min((innerWidth - padX) / W, (innerHeight - padY) / H);
   const r = k * (devicePixelRatio || 1);
   canvas.width = Math.round(W * r); canvas.height = Math.round(H * r);
   canvas.style.width = Math.round(W * k) + 'px'; canvas.style.height = Math.round(H * k) + 'px';
-  canvas.style.marginTop = Math.max(0, Math.floor((innerHeight - H * k) / 2)) + 'px';
+  canvas.style.marginTop = Math.max(0, Math.floor((innerHeight - padY - H * k) / 2)) + 'px';
   ctx.setTransform(r, 0, 0, r, 0, 0);
   layout();
 }
@@ -303,6 +313,7 @@ function startRound(G) {
   if (G.ns === 2) { G.phase = 'play'; return; } // no card exchange with 2 players
   G.phase = 'exchange';
   for (let s = 0; s < G.ns; s++) if (G.seats[s].kind === 'bot') G.gives[s] = botGive(G, s);
+  if (G.gives.every(x => x != null)) resolveGives(G); // nobody left to choose
 }
 function giveCard(G, s, cid) {
   if (G.phase !== 'exchange' || G.gives[s] != null) return false;
@@ -323,6 +334,7 @@ function seatName(G, s) {
   const st = G.seats[s];
   if (st.kind === 'bot') return 'Bot ' + CNAME[seatColors(G, s)[0]];
   if (G.mode === 'local') return T('you');
+  if (SRV.on) return s === NET.seat ? T('you') : (st.name || T('player', CNAME[seatColors(G, s)[0]]));
   return nameOf(st.uid) || T('player', CNAME[seatColors(G, s)[0]]);
 }
 // play one move (or one part of a 7) with card cid played as value `as`
@@ -499,7 +511,7 @@ function botAct(G, s) { // one whole turn
 const ONLINE = { ok: false, checked: false, db: null, user: null, uid: null, names: {}, err: '' };
 const NET = { code: null, seat: -1, unsub: [], queue: Promise.resolve(), lastChange: 0, readonly: false };
 (async () => {
-  const inClaude = location.protocol !== 'file:' && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+  const inClaude = !window.TACTIK_NATIVE && location.protocol !== 'file:' && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname);
   for (let i = 0; i < (inClaude ? 50 : 3) && !(window.claude && window.claude.use); i++) await new Promise(r => setTimeout(r, 100));
   try {
     if (window.claude && window.claude.use) {
@@ -517,7 +529,7 @@ function p2pInit() { // outside Claude: browsers link directly once PeerJS has l
   if (!id) { id = 'u' + Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join(''); try { localStorage.setItem('tactik-uid', id); } catch (e) {} }
   ONLINE.uid = id; ONLINE.p2p = true;
 }
-const onlineOK = () => { if (ONLINE.checked) p2pInit(); return ONLINE.ok || !!ONLINE.p2p; };
+const onlineOK = () => { if (ONLINE.checked) p2pInit(); return ONLINE.ok || !!ONLINE.p2p || SRV.ok; };
 function nameOf(uid) {
   if (!uid) return '';
   if (uid === ONLINE.uid) return T('you');
@@ -528,8 +540,9 @@ function nameOf(uid) {
   return ONLINE.names[uid];
 }
 const roomRef = code => ONLINE.db.doc('rooms/r' + code);
-function amHost() { return G && G.host === ONLINE.uid; }
+function amHost() { if (SRV.on) return SRV.host; return G && G.host === ONLINE.uid; }
 function push() { // one write at a time to the room document
+  if (SRV.on) return; // the server keeps the game: moves go to it as messages
   if (P2P.on) { p2pPush(); return; }
   if (!NET.code || NET.readonly) return;
   const body = { g: JSON.stringify(G), n: G.n, at: Date.now() };
@@ -576,6 +589,7 @@ function adoptRemote(g) {
   if (G.phase === 'exchange' && NET.myGive && NET.myGive.round === G.round && NET.seat >= 0 && G.gives[NET.seat] == null) G.gives[NET.seat] = NET.myGive.cid;
 }
 async function createRoom() {
+  if (!ONLINE.ok && SRV.ok) { srvCreate(); return; } // the Tac-Tik server: shared with the phone app
   if (ONLINE.p2p) { p2pCreate(); return; }
   if (!ONLINE.ok) return;
   const code = String(1000 + Math.floor(Math.random() * 9000));
@@ -596,6 +610,7 @@ async function createRoom() {
   }
 }
 async function joinRoom(code) {
+  if (!ONLINE.ok && SRV.ok) { srvJoin(code); return; }
   if (ONLINE.p2p) { p2pJoin(code); return; }
   if (!ONLINE.ok) return;
   netMsg = ['joining'];
@@ -624,6 +639,7 @@ async function joinRoom(code) {
   }
 }
 function hostStart() {
+  if (SRV.on) { if (SRV.host) srvSend({ t: 'start' }); return; }
   if (!amHost() || G.phase !== 'lobby') return;
   seed = G.seed;
   for (let s = 0; s < G.ns; s++) if (G.seats[s].kind === 'empty') G.seats[s] = { kind: 'bot' };
@@ -631,6 +647,7 @@ function hostStart() {
 }
 // a local action in an online game: apply, then write (gifts go to their own document)
 function onlineGive(cid) {
+  if (SRV.on) { G.gives[NET.seat] = cid; srvSend({ t: 'give', cid }); return; }
   if (amHost()) { giveCard(G, NET.seat, cid); G.n++; push(); return; }
   G.gives[NET.seat] = cid; // shown as waiting until the host's state comes back
   NET.myGive = { round: G.round, cid };
@@ -790,6 +807,80 @@ function micButton(x, y, label = true) { // a drawn microphone: lit when on, str
 }
 
 // =====================================================================================
+// TAC-TIK SERVER (the same Node server the phone app uses): web and app players share rooms.
+// The server keeps the game and referees it; this page only sends what the player does.
+// Its address: ?server=... in the page address, else SERVER_URL in config.js, else this computer.
+// =====================================================================================
+const SRV = { on: false, ws: null, ok: false, tried: false, code: null, seat: -1, host: false, stay: false, queue: [] };
+function srvUrl() {
+  const q = params.get('server');
+  const fix = u => /^wss?:\/\//.test(u) ? u : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${u}${/:\d+$/.test(u) ? '' : ':' + (window.SERVER_PORT || 3000)}`;
+  if (q) return fix(q);
+  if (window.SERVER_URL) return window.SERVER_URL;
+  const host = location.protocol === 'file:' || !location.hostname ? 'localhost' : location.hostname;
+  return `ws://${host}:${window.SERVER_PORT || 3000}`;
+}
+function srvName() {
+  let n = ''; try { n = localStorage.getItem('tactik-name') || ''; } catch (e) {}
+  if (!n) { n = (window.prompt(T('yourName')) || '').trim().slice(0, 16) || T('player', ''); try { localStorage.setItem('tactik-name', n); } catch (e) {} }
+  return n;
+}
+function srvUid() {
+  let id = ''; try { id = localStorage.getItem('tactik-uid') || ''; } catch (e) {}
+  if (!id) { id = 'w' + Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join(''); try { localStorage.setItem('tactik-uid', id); } catch (e) {} }
+  return id;
+}
+function srvSend(m) { const w = SRV.ws; if (w && w.readyState === 1) w.send(JSON.stringify(m)); else SRV.queue.push(m); }
+function srvConnect(first) {
+  if (SRV.ws && SRV.ws.readyState <= 1) { if (first) srvSend(first); return; }
+  if (first) SRV.queue.push(first);
+  let w; try { w = new WebSocket(srvUrl()); } catch (e) { netMsg = ['connErr', srvUrl()]; return; }
+  SRV.ws = w;
+  w.onopen = () => {
+    SRV.ok = true;
+    w.send(JSON.stringify({ t: 'hello', uid: srvUid(), name: SRV.name || '' }));
+    const q = SRV.queue; SRV.queue = []; for (const m of q) w.send(JSON.stringify(m));
+  };
+  w.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch (err) { return; } srvMessage(m); };
+  w.onclose = () => {
+    if (SRV.ws === w) SRV.ws = null;
+    if (SRV.stay) setTimeout(() => { if (SRV.stay && !SRV.ws) srvConnect(); }, 2000); // back to the same seat
+    else if (!SRV.on) netMsg = ['connErr', srvUrl()];
+  };
+}
+function srvMessage(m) {
+  if (m.t === 'state') {
+    const g = m.g, prev = G && SRV.on && SRV.code === m.code ? G : null;
+    SRV.on = true; SRV.code = m.code; SRV.seat = m.seat; SRV.host = m.host;
+    g.mode = 'online';
+    NET.code = m.code; NET.seat = m.seat; netMsg = null;
+    const prevN = prev ? prev.n : -1, prevB = prev ? prev.B : null;
+    G = g; view = Math.max(0, seatColors(G, Math.max(0, m.seat))[0]);
+    if (G.last && G.last.n !== prevN && prevB) queueAnim(G.last, prevB);
+    if (G.phase === 'lobby') scene = 'lobby';
+    else if (G.phase === 'over') { if (scene !== 'results') { scene = 'results'; sfx.win(); } }
+    else if (scene !== 'play') { scene = 'play'; ui.reset(); }
+    if (ui.card && !(G.hands[m.seat] || []).some(c => c.id === ui.card.id)) ui.reset();
+  } else if (m.t === 'error') {
+    if (m.k !== 'illegal') netMsg = [m.k];
+  } else if (m.t === 'left') {
+    SRV.on = false; SRV.code = null;
+  }
+}
+// probe once at start: is a Tac-Tik server reachable? (then online uses it)
+function srvProbe() {
+  if (SRV.tried || window.claude) return; SRV.tried = true;
+  let w; try { w = new WebSocket(srvUrl()); } catch (e) { return; }
+  const done = setTimeout(() => { try { w.close(); } catch (e) {} }, 3000);
+  w.onopen = () => { SRV.ok = true; clearTimeout(done); w.close(); };
+  w.onerror = () => {};
+}
+setTimeout(srvProbe, 50);
+function srvCreate() { SRV.name = srvName(); SRV.stay = true; netMsg = ['creating']; srvConnect({ t: 'create', players: menuPlayers }); srvSend({ t: 'name', name: SRV.name }); }
+function srvJoin(code) { SRV.name = srvName(); SRV.stay = true; netMsg = ['joining']; srvConnect({ t: 'join', code }); srvSend({ t: 'name', name: SRV.name }); }
+function srvLeave() { SRV.stay = false; srvSend({ t: 'leave' }); SRV.on = false; SRV.code = null; }
+
+// =====================================================================================
 // LANGUAGE (English / Français), chosen on the title screen or the panel's switch
 // =====================================================================================
 const STR = {
@@ -816,7 +907,7 @@ const STR = {
     host: ' (host)', empty: 'Empty: a bot will play', team: 'Team {0}', start: 'Start the game', waitHost: 'Waiting for the host to start...', leave: 'Leave',
     nowrite: 'You can’t play on this page yet: ask its owner to share it with you as Editor.', conn: 'Connection problem: {0}', connLost: 'Connection lost ({0}). Reload the page.',
     creating: 'Creating the room...', joining: 'Joining...', noroom: 'No room with this code.', started: 'This game has already started.', full: 'This room is full.',
-    nocreate: 'Couldn’t create a room ({0})', p2pfail: 'Online link failed ({0}). Check your internet.', hostLeft: 'The host left the room.', needNet: 'Online play and voice need internet.', micOn: 'Mic on', micOff: 'Mic off', voices: '{0} connected', micDenied: 'Microphone blocked: allow it in Chrome', nojoin: 'Couldn’t join ({0})', givefail: 'The card wasn’t sent ({0})',
+    nocreate: 'Couldn’t create a room ({0})', connErr: 'Can’t reach the Tac-Tik server ({0})', yourName: 'Your name', server: 'Server error, try again.', p2pfail: 'Online link failed ({0}). Check your internet.', hostLeft: 'The host left the room.', needNet: 'Online play and voice need internet.', install: 'Install the app', iosHelp: 'In Safari: Share button, then "Add to Home Screen"', micOn: 'Mic on', micOff: 'Mic off', voices: '{0} connected', micDenied: 'Microphone blocked: allow it in Chrome', nojoin: 'Couldn’t join ({0})', givefail: 'The card wasn’t sent ({0})',
     left: '{0} left', discarded: 'discarded', asJ: 'played as {0}', pawn: 'Pawn', pieu: 'safe', back2: 'Card back', soundOff: 'sound off', you2: 'you', partner: 'partner',
     cards: { s: 'START', m: 'MOVE', b: 'BACK', sw: 'SWAP', j: 'JOKER', seven: 'MOVE 7 × 1', any: 'any card' },
   },
@@ -843,7 +934,7 @@ const STR = {
     host: ' (hôte)', empty: 'Libre : un bot jouera', team: 'Équipe {0}', start: 'Lancer la partie', waitHost: 'En attente de l’hôte...', leave: 'Quitter',
     nowrite: 'Vous ne pouvez pas encore jouer ici : demandez au propriétaire de partager la page avec vous en Éditeur.', conn: 'Problème de connexion : {0}', connLost: 'Connexion perdue ({0}). Rechargez la page.',
     creating: 'Création de la salle...', joining: 'Connexion...', noroom: 'Aucune salle avec ce code.', started: 'La partie a déjà commencé.', full: 'La salle est pleine.',
-    nocreate: 'Impossible de créer la salle ({0})', p2pfail: 'Connexion en ligne impossible ({0}). Vérifiez internet.', hostLeft: 'L’hôte a quitté la salle.', needNet: 'Le jeu en ligne et la voix ont besoin d’internet.', micOn: 'Micro ouvert', micOff: 'Micro coupé', voices: '{0} connecté(s)', micDenied: 'Micro bloqué : autorisez-le dans Chrome', nojoin: 'Impossible de rejoindre ({0})', givefail: 'La carte n’a pas été envoyée ({0})',
+    nocreate: 'Impossible de créer la salle ({0})', connErr: 'Serveur Tac-Tik introuvable ({0})', yourName: 'Votre prénom', server: 'Erreur du serveur, réessayez.', p2pfail: 'Connexion en ligne impossible ({0}). Vérifiez internet.', hostLeft: 'L’hôte a quitté la salle.', needNet: 'Le jeu en ligne et la voix ont besoin d’internet.', install: 'Installer l’app', iosHelp: 'Dans Safari : bouton Partager, puis « Sur l’écran d’accueil »', micOn: 'Micro ouvert', micOff: 'Micro coupé', voices: '{0} connecté(s)', micDenied: 'Micro bloqué : autorisez-le dans Chrome', nojoin: 'Impossible de rejoindre ({0})', givefail: 'La carte n’a pas été envoyée ({0})',
     left: 'reste {0}', discarded: 'défaussée', asJ: 'jouée comme {0}', pawn: 'Pion', pieu: 'Pieu', back2: 'Dos de carte', soundOff: 'son coupé', you2: 'vous', partner: 'partenaire',
     cards: { s: 'DÉMARRER', m: 'AVANCER', b: 'RECULER', sw: 'PERMUTER', j: 'JOKER', seven: 'AVANCER 7 × 1', any: 'n’importe quelle carte' },
   },
@@ -1084,6 +1175,7 @@ function currentMoves() {
 }
 function afterLocalChange() { if (G.mode === 'online') push(); }
 function doMove(mv) {
+  if (SRV.on) { srvSend({ t: 'move', cid: ui.card.id, as: ui.as, mv: { t: mv.t, o: mv.o, k: mv.k, to: mv.to, w: mv.w } }); ui.pawn = null; return; }
   const prevB = G.B, s = mySeat();
   if (playMove(G, s, ui.card.id, ui.as, mv)) {
     queueAnim(G.last, prevB);
@@ -1094,6 +1186,7 @@ function doMove(mv) {
 }
 function autoMine() {
   const s = mySeat();
+  if (SRV.on) { if ((G.phase === 'exchange' && G.gives[s] == null) || myTurn()) srvSend({ t: 'help' }); ui.reset(); return; }
   if (G.phase === 'exchange' && G.gives[s] == null) { const cid = botGive(G, s); if (G.mode === 'online') onlineGive(cid); else { const pb = G.B; giveCard(G, s, cid); if (G.phase === 'play') queueAnim(G.last, pb); } sfx.card(); ui.reset(); return; }
   if (!myTurn()) return;
   const prevB = G.B; botAct(G, s); queueAnim(G.last, prevB); ui.reset(); afterLocalChange();
@@ -1407,8 +1500,8 @@ function drawPanel() {
   const giving = G.phase === 'exchange' && s >= 0 && G.gives[s] == null;
   if (giving) button(px + pw / 2 - 206, by, 196, BH, T('giveBtn'), () => { if (ui.giveSel == null) return; if (G.mode === 'online') onlineGive(ui.giveSel); else { const pb = G.B; giveCard(G, s, ui.giveSel); if (G.phase === 'play') queueAnim(G.last, pb); } sfx.card(); ui.reset(); }, { off: ui.giveSel == null, kind: 'go' });
   else if (myTurn()) {
-    if (!pl.length && tune.discardAll && noneOnBoard(G, s)) button(px + pw / 2 - 206, by, 196, BH, T('allBtn'), () => { const prevB = G.B; if (discardCard(G, s, G.hands[s][0].id)) { queueAnim(G.last, prevB); ui.reset(); afterLocalChange(); } }, { kind: 'danger', size: 15 });
-    else if (!pl.length) button(px + pw / 2 - 206, by, 196, BH, T('discardBtn'), () => { if (!ui.card) return; const prevB = G.B; if (discardCard(G, s, ui.card.id)) { queueAnim(G.last, prevB); ui.reset(); afterLocalChange(); } }, { off: !ui.card, kind: 'danger' });
+    if (!pl.length && tune.discardAll && noneOnBoard(G, s)) button(px + pw / 2 - 206, by, 196, BH, T('allBtn'), () => { if (SRV.on) { srvSend({ t: 'discard', cid: G.hands[s][0].id }); return; } const prevB = G.B; if (discardCard(G, s, G.hands[s][0].id)) { queueAnim(G.last, prevB); ui.reset(); afterLocalChange(); } }, { kind: 'danger', size: 15 });
+    else if (!pl.length) button(px + pw / 2 - 206, by, 196, BH, T('discardBtn'), () => { if (!ui.card) return; if (SRV.on) { srvSend({ t: 'discard', cid: ui.card.id }); return; } const prevB = G.B; if (discardCard(G, s, ui.card.id)) { queueAnim(G.last, prevB); ui.reset(); afterLocalChange(); } }, { off: !ui.card, kind: 'danger' });
     else if (ui.card && !G.pend) button(px + pw / 2 - 206, by, 196, BH, T('changeBtn'), () => ui.reset(), { kind: 'ghost' });
   }
   if (giving || myTurn()) button(px + pw / 2 + 10, by, 196, BH, T('helpBtn') + ' · Space', autoMine, { kind: 'ghost' });
@@ -1452,7 +1545,11 @@ const scenes = {
       panelBox(px, py, pw, ph);
       let y = py + 46;
       text(T('welcome'), px + 32, y, 28, UI.ink, 'left', '800');
-      text('v4 · voice', px + 32, py + ph - 18, 11, UI.sub, 'left', '600');
+      text(window.TACTIK_NATIVE ? 'v7 · app' : SRV.ok ? 'v7 · serveur' : 'v7 · web', px + 32, py + ph - 18, 11, UI.sub, 'left', '600');
+      if (!window.TACTIK_NATIVE && !standalone() && /^https?:$/.test(location.protocol) && !window.claude && (installPrompt || isIOS)) {
+        button(px + pw - 212, py + ph - 52, 180, 38, T('install'), installTap, { kind: 'go', size: 14 });
+        if (state.iosHelp) text(T('iosHelp'), px + pw / 2, py + ph - 70, 13, UI.ink, 'center', '700');
+      }
       langSwitch(px + pw - 128, y - 16);
       y += 36;
       text(T('players'), px + 32, y + 22, 15, UI.sub, 'left', '700');
@@ -1466,7 +1563,7 @@ const scenes = {
         ui.buttons.push({ x: bx, y, w: bw, h: 44, fn: () => setPlayers(n) });
       });
       y += 60;
-      button(px + 32, y, pw - 64, 56, T('local') + ' · Enter', startLocal, { kind: 'primary', size: 18 }); y += 70;
+      button(px + 32, y, pw - 64, 56, T('local') + (PORTRAIT ? '' : ' · Enter'), startLocal, { kind: 'primary', size: 18 }); y += 70;
       const on = onlineOK();
       button(px + 32, y, pw - 64, 52, T('create'), createRoom, { off: !on, kind: 'ghost', size: 17 }); y += 64;
       button(px + 32, y, pw - 64, 52, T('join'), () => { joinCode = ''; scene = 'join'; netMsg = null; }, { off: !on, kind: 'ghost', size: 17 }); y += 66;
@@ -1520,7 +1617,7 @@ const scenes = {
         const y = py + 180 + s * rh, st = G.seats[s];
         ctx.fillStyle = UI.soft; rrect(px + 24, y, pw - 48, rh - 10, 14); ctx.fill();
         seatColors(G, s).forEach((c, i) => peg(px + 50 + i * 18, y + (rh - 10) / 2, c, 11));
-        const nm = st.kind === 'human' ? (nameOf(st.uid) || T('player', CNAME[s])) + (st.uid === G.host ? T('host') : '') : T('empty');
+        const nm = st.kind === 'human' ? (SRV.on ? seatName(G, s) : (nameOf(st.uid) || T('player', CNAME[s]))) + ((SRV.on ? st.host : st.uid === G.host) ? T('host') : '') : T('empty');
         text(nm, px + 92, y + (rh - 10) / 2, 15, st.kind === 'human' ? UI.ink : UI.sub, 'left', '600');
         text(T('team', 'ABC'[teamOfSeat(G, s)]), px + pw - 40, y + (rh - 10) / 2, 13, COLDARK[s], 'right', '700');
       }
@@ -1548,7 +1645,7 @@ const scenes = {
       if (G.phase === 'over') { if (!animating()) toResults(); return; }
       const who = G.phase === 'exchange' ? -1 : G.turn;
       const botTurn = who >= 0 && G.seats[who].kind === 'bot';
-      const iRun = G.mode === 'local' || amHost() || (state.t - NET.lastChange > tune.takeoverWait && NET.seat === G.seats.findIndex(x => x.kind === 'human' && x.uid));
+      const iRun = !SRV.on && (G.mode === 'local' || amHost() || (state.t - NET.lastChange > tune.takeoverWait && NET.seat === G.seats.findIndex(x => x.kind === 'human' && x.uid)));
       if (botTurn && iRun && !animating()) {
         state.botWait += dt;
         if (state.botWait >= tune.botDelay) {
@@ -1576,13 +1673,14 @@ const scenes = {
   },
 };
 function again() {
+  if (SRV.on) { if (SRV.host) srvSend({ t: 'again' }); return; }
   if (G.mode === 'local') { startLocal(); return; }
   if (!amHost()) return;
   const seats = G.seats; seed = (Date.now() & 0x7fffffff);
   const n = G.n; G = newGame(seats, 'online'); G.host = ONLINE.uid; G.code = NET.code; G.n = n + 1;
   startRound(G); push(); scene = 'play'; ui.reset(); anims = [];
 }
-function leaveOnline() { p2pReset(); NET.unsub.forEach(u => u()); NET.unsub = []; NET.code = null; G = null; scene = 'title'; netMsg = null; }
+function leaveOnline() { srvLeave(); p2pReset(); NET.unsub.forEach(u => u()); NET.unsub = []; NET.code = null; G = null; scene = 'title'; netMsg = null; }
 
 // ---- Loop -------------------------------------------------------------------------------
 function step() {
@@ -1618,6 +1716,17 @@ window.game = {
 };
 
 addEventListener('resize', fit); fit();
+// ---- the phone app: offline files and an install button
+let installPrompt = null;
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol) && !window.claude && !window.TACTIK_NATIVE) navigator.serviceWorker.register('sw.js').catch(() => {});
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; });
+addEventListener('appinstalled', () => { installPrompt = null; });
+function installTap() {
+  if (installPrompt) { installPrompt.prompt(); installPrompt.userChoice.finally(() => { installPrompt = null; }); return; }
+  state.iosHelp = !state.iosHelp;
+}
 reset();
 scene = params.get('scene') || 'title';
 if (scene === 'play') startLocal();

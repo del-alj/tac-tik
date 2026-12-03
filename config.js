@@ -27,3 +27,9 @@ window.CONFIG = {
   animStep: { value: 0.11, min: 0.03, max: 0.4, step: 0.01 }, // seconds per hole when a pawn moves
   takeoverWait: { value: 9, min: 3, max: 60, step: 1 },       // online: seconds a bot turn can stall before another player runs it
 };
+
+// The Tac-Tik online server (the same one the phone app uses), so web and app players share rooms.
+// Empty: the server on this computer (ws://localhost:3000, or the address the page came from).
+// Once the server is online, put its address here, e.g. 'wss://tac-tik.onrender.com'.
+window.SERVER_URL = '';
+window.SERVER_PORT = 3000;
